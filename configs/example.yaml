@@ -1,0 +1,7 @@
+# Example experiment config — copy this as a starting point for a real run.
+# Loaded by marlin.pipeline.config.RunConfig.from_yaml
+
+run_id: example_run_001
+seed: 42
+description: "Example config: placeholder until P2 (detector) and P6 (association) land."
+params: {}
