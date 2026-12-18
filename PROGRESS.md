@@ -4,10 +4,11 @@ Running log for MARLIN. Updated at the end of every task.
 
 ## Checklist
 
-- [x] **P1 — Data**: repo skeleton, config layer, xView3 split handling scaffolding
+- [ ] **P1 — Data**: repo/config scaffolding done; xView3 split loader not yet implemented
 - [ ] **P2 — Detector**: SAR vessel detection (module A)
 - [ ] **P3 — AIS**: AIS loading and processing (module B)
 - [ ] **P4 — Normalization**: shared schemas, coordinate/time normalization across SAR and AIS
+      (`RunConfig` done; detection/track/association/anomaly schemas not yet started)
 - [ ] **P5 — Simulator**: synthetic AIS/SAR scenario generator for controlled association tests
 - [ ] **P6 — Association**: SAR-AIS association engine (module C, primary contribution)
 - [ ] **P7 — Ablations**: association engine ablation studies
@@ -33,6 +34,12 @@ Running log for MARLIN. Updated at the end of every task.
 - `README.md`: project stub with setup/test/lint instructions and layout overview.
 - `Makefile`: `setup`, `test`, `lint` targets.
 - Python virtual environment created at `.venv/` and dev dependencies installed.
+  Verified clean: `ruff check .` passes, `pytest` passes (package import smoke test).
+- `src/marlin/pipeline/config.py`: `RunConfig` (pydantic) — the shared schema for a
+  YAML-driven, seeded experiment run, with `from_yaml()` and `output_dir()`. Tested in
+  `tests/test_config.py` (round-trip load, output-dir derivation, validation failure
+  on a missing required field).
+- `configs/example.yaml`: a minimal example config matching `RunConfig`.
 
 ## Open issues / decisions
 
@@ -54,5 +61,5 @@ Running log for MARLIN. Updated at the end of every task.
 ## Next
 
 - Implement `src/marlin/data/` xView3 split loader (official split only) — completes P1.
-- Define shared schemas (`SARDetection`, `AISMessage`, `AISTrack`, `AssociationResult`,
-  `AnomalyRecord`, `RunConfig`) as pydantic/dataclass models — start of P4.
+- Define remaining shared schemas (`SARDetection`, `AISMessage`, `AISTrack`,
+  `AssociationResult`, `AnomalyRecord`) as pydantic/dataclass models — continues P4.
