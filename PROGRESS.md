@@ -20,12 +20,15 @@ Running log for MARLIN. Updated at the end of every task.
 - [x] **P3 — AIS**: AIS loading/cleaning, per-mmsi tracks, interpolation with method +
       uncertainty (module B); tested against a synthetic AIS track generator (no real
       AIS feed/export on this machine; see Open issues)
-- [ ] **P4 — Normalization**: shared schemas, coordinate/time normalization across SAR and AIS
-      (`RunConfig`, `SARDetection`, `AISMessage`/`InterpolatedPosition`, `AssociationResult`
-      done; `AISTrack` as its own schema and `AnomalyRecord` not yet started)
-- [ ] **P5 — Simulator**: synthetic AIS/SAR scenario generator for controlled association
-      tests (built directly in `marlin.fusion`'s own tests so far — see P6 below;
-      a dedicated, reusable module is still open)
+- [x] **P4 — Normalization**: shared schemas, coordinate/time normalization across SAR and AIS
+      (`RunConfig`, `SARDetection`, `AISMessage`/`InterpolatedPosition`, `AssociationResult`,
+      and now `SarObservation`/`AisObservation`/`ClassCompatibility` via
+      `marlin.data.observations`, with geometry projected into a local AEQD metric plane;
+      `AISTrack` as its own schema and `AnomalyRecord` not yet started)
+- [x] **P5 — Simulator**: controlled SAR-AIS scenario simulator (`marlin.fusion.simulate`) —
+      5 named presets (sparse/dense x easy/hard, plus `time_offset_stress`) generating AIS
+      tracks around real xView3 ground-truth vessels with known det_id<->mmsi ground truth;
+      explicitly a simulation-based benchmark, not real-AIS validation (see Open issues)
 - [x] **P6 — Association**: SAR-AIS association engine (module C, **primary
       contribution**) — gated global (Hungarian) assignment with honest
       `unmatched_reason`s; tested against hand-built and synthetic-pipeline scenarios
@@ -271,10 +274,10 @@ Running log for MARLIN. Updated at the end of every task.
   assumption listed above, most importantly the CFAR threshold.
 - Find and load a small real AIS sample (e.g. Marine Cadastre's public downloads) and
   re-run `marlin.ais` against it.
-- Build P5 properly: a reusable module generating paired SAR-scene + AIS-track
-  scenarios with known ground-truth associations (including deliberately unmatched
-  cases), rather than the ad hoc fixtures `marlin.fusion`'s tests use today.
-- P7: ablate `AssociationConfig`'s gating parameters once P5 exists to ablate against.
+- P7: ablate `AssociationConfig`'s gating parameters against `marlin.fusion.simulate`'s
+  presets, now that P5 exists to ablate against - run the real association engine
+  (not just the simulator) over each preset's `detections.parquet`/`ais.parquet` and
+  compare its output to `ground_truth.csv`.
 - Define remaining shared schemas (`AISTrack`, `AnomalyRecord`) as pydantic/dataclass
   models — continues P4.
 - Start P8 (anomaly / review-priority scoring, module D) — it consumes
@@ -388,3 +391,29 @@ Running log for MARLIN. Updated at the end of every task.
   "oracle"` on every row distinguishes these from real CFAR/YOLO detections -
   downstream code (fusion, review-priority scoring) can run against this today,
   independent of whether real YOLO training has finished.
+- `marlin.fusion.simulate` (controlled SAR-AIS scenario simulator): generates AIS
+  tracks around real xView3 ground-truth vessel positions (constant-velocity motion,
+  class-dependent speed, speed-dependent reporting interval, dropouts/gaps, GPS noise,
+  and a controllable acquisition-time offset between SAR and the nearest AIS report).
+  This is a **simulation-based benchmark only**: xView3 ships no real AIS trajectories,
+  so there is nothing to validate association against except a simulated one - real-AIS
+  validation is a separate, unstarted stage. 5 named presets (`sparse_easy`,
+  `sparse_hard`, `dense_easy`, `dense_hard`, `time_offset_stress`) all generate and
+  write `outputs/sim/<preset>/{detections,ais}.parquet` + `ground_truth.csv` + the
+  config used. Run for real against one real train scene
+  (`scripts/run_simulation_presets.py`):
+  density visibly collapses the median nearest-neighbor distance (sparse ~10-13km ->
+  dense ~90-150m), exactly the behavior the density knob is meant to produce.
+  **Bug found and fixed**: the script initially filtered `train.csv` by
+  `is_vessel == True` only, without restricting to one real scene first - `train.csv`
+  ships the *full* official xView3 training split's labels (64,114 rows across many
+  scenes whose imagery was never downloaded), not just the 5 scenes in our tiny set,
+  so the first run accidentally built a 38,195-"vessel" scenario mixing vessels from
+  scenes scattered across the globe. Fixed by reading the known real scene IDs from
+  `configs/oracle_detections.yaml` and filtering to one of them before passing data to
+  the simulator (whose own docstring says its input is "a scene's" ground truth,
+  singular). Also found and fixed: `median_nn_distance_m`'s first version was a
+  pure-Python O(n^2) double loop over `haversine_distance_m`, which took minutes
+  against a real scene's ~500+ vessels (made worse by competing for CPU with the
+  background YOLO training run) - replaced with a numpy-vectorized version of the
+  same O(n^2) pairwise comparison (seconds, not minutes).
