@@ -11,7 +11,12 @@ Running log for MARLIN. Updated at the end of every task.
 - [x] **P2 — Detector**: CFAR baseline SAR vessel detector (module A) — classical CV,
       not deep learning; tested against synthetic scenes
 - [ ] **P2b — YOLO detector**: fine-tuned YOLO SAR vessel detector (module A, second
-      detector) against real data — in progress
+      detector) against real data — dataset build, `Detector` ABC, `YoloDetector`,
+      bbox NMS, training/inference/eval scripts, and the oracle fallback are all done
+      and tested; real training itself is still running in the background (~18h ETA
+      on this CPU-only machine, see Open issues) — `scripts/evaluate_detector.py`
+      against real trained weights, and the extension-point stub detectors, are what
+      remain once training finishes
 - [x] **P3 — AIS**: AIS loading/cleaning, per-mmsi tracks, interpolation with method +
       uncertainty (module B); tested against a synthetic AIS track generator (no real
       AIS feed/export on this machine; see Open issues)
@@ -274,6 +279,12 @@ Running log for MARLIN. Updated at the end of every task.
   models — continues P4.
 - Start P8 (anomaly / review-priority scoring, module D) — it consumes
   `AssociationResult`s, which now exist.
+- **P2b remaining**: once the background training run finishes (`outputs/detector_yolo_v1/train.log`,
+  ~18h ETA from 2026-12-18 17:15 IST), run
+  `python scripts/evaluate_detector.py` for real metrics against the trained weights,
+  and update PROGRESS.md with the actual precision/recall/F1/AP numbers — do not
+  report any number before that real run exists. `TorchvisionDetector`/
+  `TransformerDetector` remain intentionally unimplemented stretch goals.
 - **P2b in progress**: real YOLO fine-tuning for the SAR detector against the 7 real
   scenes above. `torch==2.16.0` and `ultralytics==8.4.246` install and import cleanly
   on Python 3.14 (no compatibility blocker, resolving the earlier open question) —
@@ -367,3 +378,13 @@ Running log for MARLIN. Updated at the end of every task.
   real training run above for this machine's only 4 cores) - covered instead by unit
   tests against hand-built detections/labels. Exact command once training finishes:
   `python scripts/evaluate_detector.py` (writes `outputs/detector_yolo_v1/metrics.json`).
+- `scripts/make_oracle_detections.py` + `configs/oracle_detections.yaml`: real labels
+  (`is_vessel == True` only) -> same detections-file schema as `detect_scene.py`, with
+  injected position jitter (Gaussian, `jitter_std_px`), a configurable missed-detection
+  rate (`drop_rate`), and random false positives per scene
+  (`n_false_positives_per_scene`, placed anywhere in scene bounds - does not avoid
+  land/no-data, a known simplification). Run for real against all 7 real scenes:
+  16-446 oracle detections per scene depending on real vessel density. `detector:
+  "oracle"` on every row distinguishes these from real CFAR/YOLO detections -
+  downstream code (fusion, review-priority scoring) can run against this today,
+  independent of whether real YOLO training has finished.
