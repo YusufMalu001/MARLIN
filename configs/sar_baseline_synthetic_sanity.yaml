@@ -1,0 +1,20 @@
+# A sanity run of the CFAR baseline detector (module A) against a synthetic
+# scene — NOT a claim about real xView3 performance. There is no real scene on
+# this machine yet (see scripts/download_xview3_subset.md); this just proves
+# the detector/tiling/metrics wiring actually runs end to end, with a number
+# that traces back to a real execution rather than being invented.
+run_id: sar_baseline_synthetic_sanity
+seed: 3
+description: >-
+  CFAR + NMS baseline detector, run against one synthetic scene with injected
+  vessel signal, scored against that scene's own synthetic labels.
+params:
+  scene_height: 600
+  scene_width: 600
+  n_vessels: 10
+  vessel_signal_db: 25.0
+  tile_size: 256
+  overlap: 0.25
+  threshold_factor: 5.0
+  nms_min_distance_px: 5.0
+  match_max_distance_px: 3.0

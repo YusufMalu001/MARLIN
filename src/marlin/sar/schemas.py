@@ -16,7 +16,13 @@ class CFARConfig(BaseModel):
 
     guard_radius: int = 2
     background_radius: int = 10
-    threshold_factor: float = 3.0
+    # 3.0 (a common CFAR "k" in textbook examples) produces hundreds of false
+    # alarms per scene at xView3 scale: a 600x600 tile has ~360k pixels, and
+    # even a per-pixel false-alarm probability of ~0.1% adds up across all of
+    # them. 5.0 was the smallest factor that gave 0 false positives against
+    # the synthetic sanity scene in scripts/run_sar_baseline_sanity.py — see
+    # PROGRESS.md for the actual sweep this was measured from.
+    threshold_factor: float = 5.0
     min_background_pixels: int = 20
 
 
