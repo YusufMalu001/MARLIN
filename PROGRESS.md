@@ -312,6 +312,21 @@ Running log for MARLIN. Updated at the end of every task.
   processing; **`marlin.sar.cfar`'s box-filter sums have not been checked for this and
   have not yet been run against real (float16) scene data at all** — flagged as an
   open risk for whenever CFAR is next run against real data, not just synthetic.
+- **ultralytics `project=` must be an absolute path**: passing a relative path
+  (`outputs/<run_id>/...`) silently got joined onto ultralytics' own global
+  `~/.config/Ultralytics/settings.json` `runs_dir` instead of being resolved relative
+  to the current working directory — the first real training run on this machine
+  wrote its results to an unrelated `~/Desktop/SentinelAI/runs/...` path (that
+  directory was created solely by that run; nothing of the user's was there, and it
+  has since been removed). Fixed by always resolving `project=` to an absolute path
+  in `scripts/train_detector.py` before calling `model.train()`.
+- **YOLO bbox coordinates must be converted corner-by-corner into scene pixels, not
+  just the box center** — `YoloDetector.detect_in_tile` originally stored `bbox_px` in
+  tile-local pixel coordinates while `detect_scene_row`/`detect_scene_column` were
+  already in scene coordinates; the mismatch would have made
+  `non_max_suppression_bbox`'s cross-tile IoU merge meaningless (two tiles' local
+  pixel coordinates aren't comparable). Fixed before `scripts/detect_scene.py` was
+  written against it, by converting both corners of each box to scene pixels.
 - **Real xView3-SAR tiled YOLO dataset built**: `scripts/build_yolo_dataset.py` run
   against all 5 real train scenes + 2 real validation scenes
   (`configs/detector_yolo.yaml`: `tile_size=1024`, `overlap=0.1`,
@@ -321,3 +336,15 @@ Running log for MARLIN. Updated at the end of every task.
   rows, 294 validation tiles (254 labelled, 40 background-only) with 1672 label rows
   — label-row counts exceed the raw CSV row counts (523/1362) because tile overlap
   means some real detections fall inside more than one tile. 1.5GB on disk.
+- **Smoke test run for real** (`scripts/train_detector.py configs/detector_yolo.yaml`):
+  1 epoch on 8 smoke train / 8 smoke val tiles (symlinked from the real dataset),
+  `imgsz=320`, completed in 7.6s on this machine's CPU — proves the
+  build-dataset -> train -> weights pipeline actually runs end to end. Real training
+  (`epochs=60`, `imgsz=832`, all 542/294 real tiles) was then launched as a background
+  process, logging to `outputs/detector_yolo_v1/train.log`; not waited on.
+- `scripts/detect_scene.py` built: tiled `YoloDetector` inference -> IoU-based NMS
+  merge across tile overlaps (`non_max_suppression_bbox`) -> GeoParquet + GeoJSON with
+  the schema `det_id, scene_id, lon, lat, score, bbox_px, acquisition_time,
+  est_length_m, pos_uncertainty_m`. Falls back to the pretrained (untrained-on-vessels)
+  base weights if the real run's `best.pt` isn't ready yet, so the script is runnable
+  (for pipeline verification, not real detection quality) before training finishes.

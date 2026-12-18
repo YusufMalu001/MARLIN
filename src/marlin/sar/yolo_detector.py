@@ -66,11 +66,16 @@ class YoloDetector(Detector):
                 boxes.xyxy.tolist(), boxes.conf.tolist(), strict=True
             ):
                 x0, y0, x1, y1 = xyxy
-                tile_row = (y0 + y1) / 2
-                tile_col = (x0 + x1) / 2
                 box_w_px, box_h_px = x1 - x0, y1 - y0
 
-                scene_row, scene_col = tile_to_scene_pixel(tile, tile_row, tile_col)
+                # Convert both corners (not just the center) to scene-pixel
+                # coordinates, so bbox_px is directly comparable - and
+                # IoU-mergeable via non_max_suppression_bbox - across boxes
+                # that came from different, differently-offset tiles.
+                scene_row0, scene_col0 = tile_to_scene_pixel(tile, y0, x0)
+                scene_row1, scene_col1 = tile_to_scene_pixel(tile, y1, x1)
+                scene_row = (scene_row0 + scene_row1) / 2
+                scene_col = (scene_col0 + scene_col1) / 2
                 lon, lat = scene.pixel_to_lonlat(scene_row, scene_col)
 
                 est_length_m = (
@@ -87,7 +92,12 @@ class YoloDetector(Detector):
                         score=float(score),
                         detector="yolo",
                         channel="VV+VH",
-                        bbox_px=(float(x0), float(y0), float(x1), float(y1)),
+                        bbox_px=(
+                            float(scene_col0),
+                            float(scene_row0),
+                            float(scene_col1),
+                            float(scene_row1),
+                        ),
                         acquisition_time=scene.acquisition_dt,
                         est_length_m=est_length_m,
                         pos_uncertainty_m=pos_uncertainty_m,
