@@ -4,7 +4,10 @@ Running log for MARLIN. Updated at the end of every task.
 
 ## Checklist
 
-- [ ] **P1 — Data**: repo/config scaffolding done; xView3 split loader not yet implemented
+- [x] **P1 — Data**: xView3 scene/label loading, official-split handling, deterministic
+      subset selection, tiling, label->YOLO conversion, scene density stats — all built
+      and tested against a synthetic scene generator (no real xView3 data on this
+      machine yet; see Open issues)
 - [ ] **P2 — Detector**: SAR vessel detection (module A)
 - [ ] **P3 — AIS**: AIS loading and processing (module B)
 - [ ] **P4 — Normalization**: shared schemas, coordinate/time normalization across SAR and AIS
@@ -40,6 +43,48 @@ Running log for MARLIN. Updated at the end of every task.
   `tests/test_config.py` (round-trip load, output-dir derivation, validation failure
   on a missing required field).
 - `configs/example.yaml`: a minimal example config matching `RunConfig`.
+- **`marlin.data` (xView3-SAR data layer, P1)** — built and tested entirely against
+  `marlin.data.synthetic` (no real xView3 data on this machine; see Open issues):
+  - `schemas.py`: `CHANNEL_FILES` mapping, `SubsetConfig`, `YoloConversionConfig`,
+    `SceneDensity` (pydantic).
+  - `synthetic.py`: `generate_synthetic_scene()` — writes a scene directory with the
+    real xView3 channel-file layout (VV/VH/bathymetry/wind/owiMask GeoTIFFs, square
+    pixels, a projected CRS) plus a matching labels DataFrame; seeded/deterministic.
+  - `scene.py`: `XView3Scene` — opens a scene (reads geo-metadata from the VV channel
+    only), lazy per-window reads (`read_window`, never loads a whole scene), best-effort
+    acquisition-date parsing from the scene_id, `pixel_to_lonlat`/`lonlat_to_pixel` via
+    `pyproj`, `pixel_size_m` (requires a projected CRS).
+  - `labels.py`: `load_official_labels()` reads whichever of `train.csv` /
+    `validation.csv` / `test.csv` are present under a labels root, tags each row's
+    `split` by *which file it came from* (never inferred), and
+    `assert_split_integrity()` raises if any `scene_id` ends up in more than one split.
+  - `splits.py`: `select_subset()` — seeded, deterministic pick of N scene_ids per
+    official split, split at the per-split median detection count into sparse/dense
+    halves and sampling from both; `write_subset_yaml`/`read_subset_yaml` for
+    `configs/subset.yaml`.
+  - `tiling.py`: `generate_tile_grid()` — sliding-window tiles, overlap configurable,
+    uniform tile size (last row/column pulled back to stay in-bounds rather than
+    shrunk); tile<->scene<->lon/lat coordinate mapping; `normalize_db()` (clip + rescale
+    to [0, 1]); `tile_valid_mask()` from the land/ice/no-data `owi_mask` channel
+    (**assumption flagged in-module**: 0 = valid ocean, needs checking against a real
+    scene's actual mask encoding).
+  - `yolo.py`: `convert_tile_labels()` — xView3 labels are points, so a box is
+    synthesized (from `vessel_length_m` when available and configured, else a fixed
+    fallback size); `is_fishing`/`vessel_length_m`/`confidence`/a `weight` column go to
+    a parquet sidecar (`write_tile_yolo`) since YOLO's own line format can't carry them;
+    low-confidence labels can be dropped or kept-but-down-weighted (configurable).
+  - `density.py`: `compute_scene_density()` (vessels per 1000 km², counting only
+    `is_vessel == True` — never ambiguous/unknown rows, per CLAUDE.md), `tag_density()`
+    (sparse/dense relative to the median across a given scene list), `write_scene_stats()`
+    → `outputs/data/scene_stats.csv`.
+  - Tests: 49 passing, including a full pipeline integration test (synthetic scenes ->
+    labels -> subset -> tiling -> YOLO -> density, end to end) and explicit checks for
+    tiling coordinate round-trips and split integrity (no scene in two splits).
+- `scripts/download_xview3_subset.md`: manual (not automated) procedure for registering
+  and downloading a small, hand-picked set of real scenes — written with explicit
+  caveats to verify URLs/bucket names against the current official source, since this
+  doc may go stale.
+- `pyproject.toml`: added `pyarrow` (needed for the YOLO sidecar's parquet output).
 
 ## Open issues / decisions
 
@@ -50,11 +95,27 @@ Running log for MARLIN. Updated at the end of every task.
   updated to target 3.14. The `.venv/` already built on 3.14 needs no changes.
 - `uv` is still not installed in this environment for the reason above; `venv` + `pip`
   remains the working setup path. Revisit if `uv`-specific tooling becomes necessary.
-- No xView3 data has been downloaded yet; P1's data-loading code and split handling are
-  not yet implemented beyond the directory skeleton — only scaffolding is checked off.
+- **No real xView3 data on this machine.** All of P1 (`marlin.data`) is implemented and
+  tested only against `marlin.data.synthetic`. Real-data risks to revisit once scenes
+  are downloaded (see `scripts/download_xview3_subset.md`):
+  - `owiMask` land/ice/no-data encoding is *assumed* (0 = valid ocean) in
+    `tiling.tile_valid_mask` / `OWI_MASK_VALID_VALUE` — confirm against the actual data
+    card / a real file's value distribution.
+  - Real label CSVs may have extra/differently-named columns, missing values in
+    `vessel_length_m`/`confidence`, or a `split` column that disagrees with which file
+    a row is in — `load_official_labels` currently trusts the filename only.
+  - Scene-ID acquisition-date parsing (`scene.py`'s regex) is a guess at the common
+    xView3 ID pattern; unverified against real IDs from RCM/RS2/S1 sensors.
+  - YOLO box sizing from `vessel_length_m` assumes square pixels and a fixed
+    length-to-box mapping; not validated against any real detector's expectations.
+- `uv` is still not installed in this environment for the reason given above; `venv` +
+  `pip` remains the working setup path. Revisit if `uv`-specific tooling becomes
+  necessary.
 
 ## Next
 
-- Implement `src/marlin/data/` xView3 split loader (official split only) — completes P1.
+- Download a small real subset per `scripts/download_xview3_subset.md` and re-run
+  `marlin.data` against it — confirms or corrects the assumptions listed above.
 - Define remaining shared schemas (`SARDetection`, `AISMessage`, `AISTrack`,
   `AssociationResult`, `AnomalyRecord`) as pydantic/dataclass models — continues P4.
+- Start P2 (SAR vessel detector) or P3 (AIS processing), whichever the user wants first.
