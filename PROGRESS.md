@@ -342,9 +342,28 @@ Running log for MARLIN. Updated at the end of every task.
   build-dataset -> train -> weights pipeline actually runs end to end. Real training
   (`epochs=60`, `imgsz=832`, all 542/294 real tiles) was then launched as a background
   process, logging to `outputs/detector_yolo_v1/train.log`; not waited on.
+  **Corrected duration estimate** (the smoke-test-scaled estimate printed by the
+  script, ~7.6 min for 60 epochs, was far too optimistic, as its own caveat warned):
+  actual observed pace on this machine is ~16s/batch at `batch=8`, `imgsz=832`, 68
+  batches/epoch -> **~18 minutes/epoch, ~18 hours for all 60 epochs** on this 4-core
+  CPU-only machine. Left running in the background rather than reduced, since nothing
+  else needs this CPU right now; `scripts/evaluate_detector.py` will be run against
+  the trained weights once training finishes (or can be pointed at an intermediate
+  checkpoint earlier, since ultralytics saves `last.pt` after every epoch).
 - `scripts/detect_scene.py` built: tiled `YoloDetector` inference -> IoU-based NMS
   merge across tile overlaps (`non_max_suppression_bbox`) -> GeoParquet + GeoJSON with
   the schema `det_id, scene_id, lon, lat, score, bbox_px, acquisition_time,
   est_length_m, pos_uncertainty_m`. Falls back to the pretrained (untrained-on-vessels)
   base weights if the real run's `best.pt` isn't ready yet, so the script is runnable
   (for pipeline verification, not real detection quality) before training finishes.
+- `marlin.sar.metrics_xview3` + `scripts/evaluate_detector.py`: an explicitly-labelled
+  `"xview3_style_approximation"` scorer (never presented as the real official xView3
+  scorer - the differences are stated in its own `scorer_differences` field) that
+  matches detections to labels by true geographic distance
+  (`match_max_distance_m`, default 200m), sweeps a confidence grid, and reports
+  precision/recall/F1 per threshold plus a trapezoidal approximate AP. Not yet run
+  against real inference output end to end (that needs `YoloDetector` to actually run
+  over the 2 real validation scenes, which is CPU-heavy and would compete with the
+  real training run above for this machine's only 4 cores) - covered instead by unit
+  tests against hand-built detections/labels. Exact command once training finishes:
+  `python scripts/evaluate_detector.py` (writes `outputs/detector_yolo_v1/metrics.json`).

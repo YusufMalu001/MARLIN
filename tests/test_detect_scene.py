@@ -4,6 +4,7 @@ from pathlib import Path
 
 import geopandas as gpd
 
+from marlin.pipeline.config import RunConfig
 from marlin.sar.schemas import SARDetection
 
 _SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "detect_scene.py"
@@ -65,6 +66,22 @@ def test_write_detections_round_trips_required_schema(tmp_path):
         assert column in gdf.columns
     assert len(gdf) == 2
     assert gdf.loc[gdf["det_id"] == "scene_a_0", "bbox_px"].iloc[0] is not None
+
+
+def test_resolve_weights_path_falls_back_to_base_weights(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = RunConfig(run_id="run_a", seed=0, params={"base_weights": "yolov8s.pt"})
+    assert detect_scene_module.resolve_weights_path(config) == "yolov8s.pt"
+
+
+def test_resolve_weights_path_prefers_trained_weights(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = RunConfig(run_id="run_b", seed=0, params={"base_weights": "yolov8s.pt"})
+    trained = config.output_dir() / "train" / "weights" / "best.pt"
+    trained.parent.mkdir(parents=True)
+    trained.write_bytes(b"fake-weights")
+
+    assert detect_scene_module.resolve_weights_path(config) == str(trained)
 
 
 def test_write_detections_empty_list(tmp_path):
