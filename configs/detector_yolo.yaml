@@ -1,0 +1,76 @@
+# Fine-tuned YOLO SAR vessel detector (module A, second detector) against the
+# real xView3 tiny-set scenes downloaded 2026-12-18 (see PROGRESS.md for
+# checksums/provenance) — NOT synthetic data.
+#
+# Tile size/overlap/background-sample-rate are deliberately small: this
+# machine has 4 CPU cores, no GPU, and ~35GB free disk. At tile_size=1024 with
+# overlap=0.1 each ~29000x22000px scene yields ~700-800 tiles; keeping every
+# labelled tile but only a small random fraction of background-only tiles
+# keeps the dataset in the hundreds of images, which is what CPU training can
+# realistically get through. This is a scoping decision for this environment,
+# not a claim that these are the "right" values for the paper's final numbers.
+run_id: detector_yolo_v1
+seed: 7
+description: >-
+  Fine-tuned yolov8s on a 3-channel (VV, VH, VV/VH-ratio-or-zero) adapter
+  image, over the 5 real xView3 train scenes / 2 real validation scenes in
+  data/raw. imgsz and augmentation follow small-object guidance: no mosaic
+  (destroys small-object scale), no color jitter (SAR has no hue/saturation),
+  flip+rotate on.
+params:
+  data_root: data/raw
+  labels_root: data
+  train_scenes:
+    - 05bc615a9b0e1159t
+    - 2899cfb18883251bt
+    - 72dba3e82f782f67t
+    - cbe4ad26fe73f118t
+    - e98ca5aba8849b06t
+  val_scenes:
+    - 590dd08f71056cacv
+    - b1844cde847a3942v
+
+  # Tiling / dataset build (scripts/build_yolo_dataset.py)
+  tile_size: 1024
+  overlap: 0.1
+  background_tile_sample_rate: 0.03
+  min_box_size_px: 8.0
+  dataset_dir: outputs/detector/dataset
+
+  # Training (scripts/train_detector.py)
+  base_weights: yolov8s.pt
+  imgsz: 832
+  epochs: 60
+  batch: 8
+  smoke_epochs: 1
+  smoke_max_images: 8
+  smoke_imgsz: 320
+  augmentation:
+    mosaic: 0.0
+    hsv_h: 0.0
+    hsv_s: 0.0
+    hsv_v: 0.0
+    fliplr: 0.5
+    flipud: 0.5
+    degrees: 15.0
+    translate: 0.1
+    scale: 0.2
+
+  # Inference / geo export (scripts/detect_scene.py) — pos_uncertainty_m is
+  # pixel_size_m * this constant, an assumed localization error in pixels,
+  # NOT a measured value.
+  assumed_localization_error_px: 2.0
+  nms_iou_threshold: 0.3
+
+  # Evaluation (scripts/evaluate_detector.py)
+  match_max_distance_m: 200.0
+  confidence_grid:
+    - 0.1
+    - 0.2
+    - 0.3
+    - 0.4
+    - 0.5
+    - 0.6
+    - 0.7
+    - 0.8
+    - 0.9

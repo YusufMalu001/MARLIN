@@ -10,13 +10,16 @@ Split = Literal["train", "validation", "test"]
 DensityTag = Literal["sparse", "dense"]
 
 # xView3 channel name -> on-disk GeoTIFF filename, per the xView3 data card.
+# Verified 2026-12-18 against the real official "tiny set" download (see
+# PROGRESS.md) — the wind channels use an "owi" prefix on disk, not the bare
+# names this dict originally assumed before any real scene was available.
 CHANNEL_FILES: dict[str, str] = {
     "VV": "VV_dB.tif",
     "VH": "VH_dB.tif",
     "bathymetry": "bathymetry.tif",
-    "wind_speed": "wind_speed.tif",
-    "wind_direction": "wind_direction.tif",
-    "wind_quality": "wind_quality.tif",
+    "wind_speed": "owiWindSpeed.tif",
+    "wind_direction": "owiWindDirection.tif",
+    "wind_quality": "owiWindQuality.tif",
     "owi_mask": "owiMask.tif",
 }
 

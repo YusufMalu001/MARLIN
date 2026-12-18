@@ -282,3 +282,42 @@ Running log for MARLIN. Updated at the end of every task.
   since this machine has no GPU; the default PyPI wheel pulls ~4GB of unusable CUDA
   libraries, so this is the installation path to use here, not plain `pip install
   torch`.
+- **Real-data bug found and fixed**: `CHANNEL_FILES` in `marlin.data.schemas` had
+  `wind_speed`/`wind_direction`/`wind_quality` mapped to bare filenames
+  (`wind_speed.tif` etc.) — the real downloaded scenes use an `owi` prefix
+  (`owiWindSpeed.tif`, `owiWindDirection.tif`, `owiWindQuality.tif`). Before this fix,
+  `XView3Scene.open()` silently reported these three channels as unavailable for every
+  real scene (`available_channels` excluded them) even though the files existed on
+  disk under a different name. Fixed; verified against all 5 real train scenes that
+  `available_channels` now reports all 7 channels.
+- **`owiMask` 0-means-valid-ocean assumption confirmed against real data**: checked the
+  value distribution of one real scene's `owiMask.tif` — 53.2% pixels are `0`, 37.8%
+  are `1` (land), 2.3% are `5`, 6.7% are `-32770` (matching `VV_dB`'s own nodata
+  sentinel `-32768`, within float16 rounding). The majority class being `0` and a
+  separate large class being a plausible "land" value is consistent with the
+  `OWI_MASK_VALID_VALUE = 0` assumption `marlin.data.tiling` already used — this is a
+  confirming result, not a refutation, but it was only a guess before this check.
+- **Scene-ID date regex confirmed NOT to match real xView3 IDs**: real scene IDs are
+  opaque hex-like strings (e.g. `05bc615a9b0e1159t`), not date-embedded —
+  `XView3Scene.acquisition_dt` is `None` for every real scene. This was flagged as "a
+  guess" before; it's now a confirmed negative result. `acquisition_time` on
+  `SARDetection` will be `None` for all real-data detections until a real source for
+  acquisition time (e.g. scene metadata sidecar, or
+  `ESA_xView3_sceneName_mapping.csv`) is wired in — not yet done.
+- **Real float16 scene data**: real `VV_dB`/`VH_dB` arrays are `float16` (not the
+  `float64`/`float32` synthetic scenes use). Reductions like `np.mean`/`np.nanmean`
+  over large float16 arrays can silently overflow (observed directly while
+  spot-checking a real tile: `RuntimeWarning: overflow encountered in reduce`).
+  `marlin.data.yolo`'s tile-image writer now casts tiles to `float32` before any
+  processing; **`marlin.sar.cfar`'s box-filter sums have not been checked for this and
+  have not yet been run against real (float16) scene data at all** — flagged as an
+  open risk for whenever CFAR is next run against real data, not just synthetic.
+- **Real xView3-SAR tiled YOLO dataset built**: `scripts/build_yolo_dataset.py` run
+  against all 5 real train scenes + 2 real validation scenes
+  (`configs/detector_yolo.yaml`: `tile_size=1024`, `overlap=0.1`,
+  `background_tile_sample_rate=0.03` — deliberately small given this machine's 4 CPU
+  cores / no GPU / ~35GB free disk, not a claim these are the best values for a final
+  paper). Result: 542 train tiles (434 labelled, 108 background-only) with 653 label
+  rows, 294 validation tiles (254 labelled, 40 background-only) with 1672 label rows
+  — label-row counts exceed the raw CSV row counts (523/1362) because tile overlap
+  means some real detections fall inside more than one tile. 1.5GB on disk.
