@@ -43,18 +43,13 @@ Running log for MARLIN. Updated at the end of every task.
 
 ## Open issues / decisions
 
-- **Python version mismatch**: CLAUDE.md specifies Python 3.11, but this machine has
-  only Python 3.14 available system-wide (no 3.11 interpreter, and installing `uv` via
-  its official installer script was blocked by this environment's safety policy on
-  running downloaded installer scripts). Decision: proceeded with a standard `venv`
-  built from the system's Python 3.14 so setup is unblocked, and the `pyproject.toml`
-  target (`requires-python = ">=3.11"`, ruff `target-version = "py311"`) is left as the
-  intended minimum rather than changed to match this machine. Before deep learning work
-  (torch/ultralytics) starts, this should be revisited — install Python 3.11 via the
-  system package manager (needs the user's go-ahead for sudo) or `pyenv`, or confirm
-  3.14 is acceptable and update CLAUDE.md/pyproject.toml accordingly.
-- `uv` is not installed in this environment for the reason above; `venv` + `pip` is the
-  working setup path until resolved.
+- **Python version — resolved**: originally targeted 3.11, but only 3.14 was available
+  on this machine (no 3.11 interpreter; installing `uv` via its installer script was
+  blocked by this environment's safety policy). Confirmed with the user that 3.14 is
+  acceptable. `CLAUDE.md`, `pyproject.toml` (`requires-python`, ruff `target-version`)
+  updated to target 3.14. The `.venv/` already built on 3.14 needs no changes.
+- `uv` is still not installed in this environment for the reason above; `venv` + `pip`
+  remains the working setup path. Revisit if `uv`-specific tooling becomes necessary.
 - No xView3 data has been downloaded yet; P1's data-loading code and split handling are
   not yet implemented beyond the directory skeleton — only scaffolding is checked off.
 

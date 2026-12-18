@@ -5,7 +5,7 @@ Intelligence. These rules govern every change made to this repository.
 
 ## Environment
 
-- Python 3.11. Use `uv` if available, otherwise a standard `venv`.
+- Python 3.14. Use `uv` if available, otherwise a standard `venv`.
 - `src/` layout. Package name: `marlin`.
 - Dependencies and tool config live in `pyproject.toml`.
 - `ruff` (lint) and `pytest` (tests) are configured in `pyproject.toml`.

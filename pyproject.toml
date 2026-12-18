@@ -2,7 +2,7 @@
 name = "marlin"
 version = "0.1.0"
 description = "SAR-AIS Fusion Framework for Maritime Vessel Detection, Association and Anomaly Intelligence"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 readme = "README.md"
 dependencies = [
   "numpy",
@@ -37,7 +37,7 @@ packages = ["src/marlin"]
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]
-target-version = "py311"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
