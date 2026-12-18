@@ -13,8 +13,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+from PIL import Image
 
+from marlin.data.channels import sar_to_three_channel_uint8
 from marlin.data.schemas import YoloConversionConfig
 from marlin.data.tiling import TileSpec, scene_to_tile_pixel
 
@@ -114,3 +117,17 @@ def write_tile_yolo(
     txt_path.write_text("\n".join(yolo_lines) + ("\n" if yolo_lines else ""))
     sidecar.to_parquet(parquet_path)
     return txt_path, parquet_path
+
+
+def write_tile_image(vv_tile: np.ndarray, vh_tile: np.ndarray, tile_stem: Path) -> Path:
+    """Writes `<tile_stem>.png`: the 3-channel (VV, VH, VV/VH-ratio-or-zero)
+    uint8 adapter image ultralytics trains/infers on, built from the tile's raw
+    VV/VH dB arrays via `sar_to_three_channel_uint8` (shared with
+    `marlin.sar.yolo_detector` so inference preprocessing matches training)."""
+    tile_stem = Path(tile_stem)
+    tile_stem.parent.mkdir(parents=True, exist_ok=True)
+    png_path = tile_stem.with_suffix(".png")
+
+    image = sar_to_three_channel_uint8(vv_tile, vh_tile)
+    Image.fromarray(image, mode="RGB").save(png_path)
+    return png_path
