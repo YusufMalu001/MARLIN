@@ -8,10 +8,15 @@ this script returns immediately without waiting on it.
 
 Usage:
     python scripts/train_detector.py [config_path]
+    python scripts/train_detector.py [config_path] --launch-resume   # after a crash
 
 Verify (smoke test only, synchronous, prints its own result):
     python scripts/train_detector.py configs/detector_yolo.yaml
     cat outputs/detector/detector_yolo_v1/train.log   # once the real run starts logging
+
+If the background run dies (e.g. the kernel's OOM killer), `--launch-resume`
+continues from `train/weights/last.pt` for whatever epochs remain, logging to
+`train_resumed.log` rather than overwriting the original log.
 """
 
 from __future__ import annotations
@@ -100,6 +105,45 @@ def _run_training(
     return time.monotonic() - t0
 
 
+def _completed_epochs(results_csv: Path) -> int:
+    """How many epochs actually completed (and validated) in a previous run,
+    read from ultralytics' own `results.csv` - one data row per completed
+    epoch, plus a header. 0 if the file doesn't exist (nothing completed)."""
+    if not results_csv.exists():
+        return 0
+    with results_csv.open() as f:
+        lines = [line for line in f if line.strip()]
+    return max(len(lines) - 1, 0)
+
+
+def launch_resume(config_path: Path) -> None:
+    """Launches a background run continuing from `train/weights/last.pt` for
+    whatever epochs remain of the configured total - for recovering from a
+    crash (e.g. the kernel's OOM killer) without starting over from the base
+    weights. Logs separately from the original run's train.log so the two
+    aren't interleaved."""
+    config = RunConfig.from_yaml(config_path)
+    p = config.params
+    out_dir = config.output_dir()
+    weights_path = out_dir / "train" / "weights" / "last.pt"
+    if not weights_path.exists():
+        raise FileNotFoundError(f"no checkpoint to resume from: {weights_path}")
+
+    completed = _completed_epochs(out_dir / "train" / "results.csv")
+    remaining = max(p["epochs"] - completed, 1)
+    print(f"resuming from {weights_path} ({completed} epochs already completed, "
+          f"{remaining} remaining)")
+
+    log_path = out_dir / "train_resumed.log"
+    cmd = [sys.executable, str(Path(__file__).resolve()), str(config_path), "--mode", "resume"]
+    with log_path.open("w") as log_file:
+        subprocess.Popen(  # noqa: S603 - fixed, locally-defined command, not user input
+            cmd, stdout=log_file, stderr=subprocess.STDOUT
+        )
+    print(f"launched resumed training: {' '.join(cmd)}")
+    print(f"logging to: {log_path}")
+
+
 def main(config_path: Path) -> None:
     import torch
 
@@ -155,27 +199,43 @@ def main(config_path: Path) -> None:
 if __name__ == "__main__":
     args = sys.argv[1:]
     real_mode = "--mode" in args and "real" in args
-    config_args = [a for a in args if a not in ("--mode", "real")]
+    resume_worker_mode = "--mode" in args and "resume" in args
+    launch_resume_mode = "--launch-resume" in args
+    config_args = [
+        a for a in args if a not in ("--mode", "real", "resume", "--launch-resume")
+    ]
     config_path = Path(config_args[0]) if config_args else DEFAULT_CONFIG_PATH
 
-    if real_mode:
+    if real_mode or resume_worker_mode:
         import torch
 
         config = RunConfig.from_yaml(config_path)
         p = config.params
         out_dir = config.output_dir()
         device = "0" if torch.cuda.is_available() else "cpu"
+
+        if resume_worker_mode:
+            base_weights = str(out_dir / "train" / "weights" / "last.pt")
+            epochs = max(p["epochs"] - _completed_epochs(out_dir / "train" / "results.csv"), 1)
+            run_name = "train_resumed"
+        else:
+            base_weights = p["base_weights"]
+            epochs = p["epochs"]
+            run_name = "train"
+
         _run_training(
             data_yaml_path=Path(p["dataset_dir"]) / "data.yaml",
-            base_weights=p["base_weights"],
+            base_weights=base_weights,
             imgsz=p["imgsz"],
-            epochs=p["epochs"],
+            epochs=epochs,
             batch=p["batch"],
             augmentation=p["augmentation"],
             seed=config.seed,
             out_dir=out_dir,
-            run_name="train",
+            run_name=run_name,
             device=device,
         )
+    elif launch_resume_mode:
+        launch_resume(config_path)
     else:
         main(config_path)

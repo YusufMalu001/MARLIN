@@ -41,7 +41,10 @@ params:
   base_weights: yolov8s.pt
   imgsz: 832
   epochs: 60
-  batch: 8
+  # Reduced from 8 after the first real run was OOM-killed by the kernel at
+  # epoch 16 (see PROGRESS.md) - a smaller batch lowers peak memory use for
+  # the same imgsz.
+  batch: 4
   smoke_epochs: 1
   smoke_max_images: 8
   smoke_imgsz: 320

@@ -282,8 +282,20 @@ Running log for MARLIN. Updated at the end of every task.
   models — continues P4.
 - Start P8 (anomaly / review-priority scoring, module D) — it consumes
   `AssociationResult`s, which now exist.
-- **P2b remaining**: once the background training run finishes (`outputs/detector_yolo_v1/train.log`,
-  ~18h ETA from 2026-12-18 17:15 IST), run
+- **Real training crashed and was resumed (2026-12-18 ~22:53 IST)**: the kernel's OOM
+  killer terminated the original background training process at epoch 16/60 (batch 8,
+  other apps on the machine were under memory pressure at the same time - not caused
+  by the training code itself). `last.pt` (epoch 15) and `best.pt` (epoch 10, still the
+  best mAP50 so far at 0.466) both survived in `outputs/detector_yolo_v1/train/weights/`.
+  Added `--launch-resume` to `scripts/train_detector.py`: continues from
+  `train/weights/last.pt` for whatever epochs remain (computed from `results.csv`'s row
+  count), logging separately to `train_resumed.log` rather than overwriting the
+  original log. Also reduced `configs/detector_yolo.yaml`'s `batch` from 8 to 4 to
+  lower peak memory use before relaunching. Resumed run launched for real: 45
+  remaining epochs, confirmed running with a visibly lower memory footprint than the
+  original (~3.4GB RSS vs ~6.5-6.9GB).
+- **P2b remaining**: once the resumed background training run finishes
+  (`outputs/detector_yolo_v1/train_resumed.log`), run
   `python scripts/evaluate_detector.py` for real metrics against the trained weights,
   and update PROGRESS.md with the actual precision/recall/F1/AP numbers — do not
   report any number before that real run exists. `TorchvisionDetector`/
