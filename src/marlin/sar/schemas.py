@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict
 
 
@@ -30,9 +32,23 @@ class NMSConfig(BaseModel):
     min_distance_px: float = 5.0
 
 
+class YoloDetectorConfig(BaseModel):
+    """Parameters for `marlin.sar.yolo_detector.YoloDetector`."""
+
+    weights_path: str = "yolov8s.pt"
+    confidence_threshold: float = 0.25
+    nms_iou_threshold: float = 0.3
+    imgsz: int = 832
+    # pos_uncertainty_m = scene.pixel_size_m * this constant. An assumed
+    # localization error in pixels, not a value measured against any ground
+    # truth — document this honestly wherever pos_uncertainty_m is reported.
+    assumed_localization_error_px: float = 2.0
+
+
 class SARDetection(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    det_id: str | None = None
     scene_id: str
     detect_scene_row: int
     detect_scene_column: int
@@ -41,3 +57,12 @@ class SARDetection(BaseModel):
     score: float
     detector: str = "cfar"
     channel: str = "VV"
+    # Populated by bbox-producing detectors (e.g. YoloDetector); CFAR is a
+    # point detector and leaves this None.
+    bbox_px: tuple[float, float, float, float] | None = None
+    acquisition_time: datetime | None = None
+    est_length_m: float | None = None
+    # Only set for detectors that compute it (e.g. YoloDetectorConfig's
+    # pixel_size_m * assumed_localization_error_px); None for CFAR, which has
+    # never had this estimated.
+    pos_uncertainty_m: float | None = None
