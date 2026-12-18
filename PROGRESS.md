@@ -10,9 +10,12 @@ Running log for MARLIN. Updated at the end of every task.
       machine yet; see Open issues)
 - [x] **P2 — Detector**: CFAR baseline SAR vessel detector (module A) — classical CV,
       not deep learning (torch/ultralytics come later); tested against synthetic scenes
-- [ ] **P3 — AIS**: AIS loading and processing (module B)
+- [x] **P3 — AIS**: AIS loading/cleaning, per-mmsi tracks, interpolation with method +
+      uncertainty (module B); tested against a synthetic AIS track generator (no real
+      AIS feed/export on this machine; see Open issues)
 - [ ] **P4 — Normalization**: shared schemas, coordinate/time normalization across SAR and AIS
-      (`RunConfig` done; detection/track/association/anomaly schemas not yet started)
+      (`RunConfig`, `SARDetection`, `AISMessage`/`InterpolatedPosition` done;
+      `AISTrack`/`AssociationResult`/`AnomalyRecord` not yet started)
 - [ ] **P5 — Simulator**: synthetic AIS/SAR scenario generator for controlled association tests
 - [ ] **P6 — Association**: SAR-AIS association engine (module C, primary contribution)
 - [ ] **P7 — Ablations**: association engine ablation studies
@@ -115,6 +118,40 @@ Running log for MARLIN. Updated at the end of every task.
     became the new default. See `scripts/run_sar_baseline_sanity.py` /
     `configs/sar_baseline_synthetic_sanity.yaml` to reproduce.
   - Tests: 20 passing (CFAR, NMS, detector, metrics, one full pipeline integration test).
+- **`marlin.ais` (AIS processing, P3)** — tested entirely against
+  `marlin.ais.synthetic` (no real AIS feed or Marine-Cadastre-style export on this
+  machine; see Open issues):
+  - `schemas.py`: `AISMessage`, `InterpolatedPosition`, `InterpolationMethod`
+    (exact/linear/extrapolation) — pydantic.
+  - `geo.py`: `haversine_distance_m()`; `offset_latlon()` / `velocity_vector_mps()`
+    (shared small-distance equirectangular approximations, used by both the synthetic
+    generator and interpolation).
+  - `loader.py`: `load_ais_csv()` — normalizes raw column names via an alias table
+    (handles the US Coast Guard / Marine Cadastre export format's `MMSI`,
+    `BaseDateTime`, `LAT`, `LON`, `SOG`, `COG`, `Heading`, `Status`, as well as this
+    module's own internal names directly), then checks the required columns are
+    present after aliasing.
+  - `synthetic.py`: `generate_synthetic_track()` — a straight-line, constant-speed
+    track with optional position noise, `drop_indices` (simulates missing broadcasts,
+    for testing interpolation into the gap), and `outlier_indices` (simulates a bad
+    GPS fix, for testing the speed-outlier filter).
+  - `cleaning.py`: `clean_messages()` = drop invalid lat/lon -> drop duplicate
+    (mmsi, timestamp) rows -> sort -> `filter_speed_outliers()`, which compares each
+    point against the last *kept* point (not just the previous row) so one bad fix
+    doesn't cascade into rejecting every point after it.
+  - `tracks.py`: `build_tracks()` groups cleaned messages into one time-sorted
+    DataFrame per mmsi.
+  - `interpolate.py`: `interpolate_position()` — exact (within a tolerance) / linear
+    (between bracketing messages) / extrapolation (outside the track's time range),
+    every result carrying `method` and `uncertainty_m` per CLAUDE.md's rule that an
+    interpolated point is never presented as ground truth. Both uncertainty heuristics
+    are explicitly documented as heuristics, not formal error bounds: linear's is 0 at
+    either bracketing message and peaks at half the interval's traveled distance at the
+    midpoint; extrapolation's grows unboundedly as (implied speed) x (time past the
+    track's edge), or from an assumed ~19-knot default if the track has only one point.
+  - Tests: 33 passing, including a full pipeline integration test (messages with a
+    dropped point, a duplicate, an outlier, and an invalid position -> cleaning ->
+    tracks -> interpolation into the gap and extrapolation before the track start).
 
 ## Open issues / decisions
 
@@ -143,13 +180,30 @@ Running log for MARLIN. Updated at the end of every task.
     conditions add structure) — `threshold_factor=5.0` was measured against one
     synthetic scene and should not be trusted as a good value for real data without
     re-measuring.
+- **No real AIS data on this machine.** All of P3 (`marlin.ais`) is implemented and
+  tested only against `marlin.ais.synthetic`. Real-data risks to revisit once a real
+  AIS export is available:
+  - `loader.py`'s column-alias table covers one well-known format (US Coast Guard /
+    Marine Cadastre); a different provider's AIS export (e.g. a commercial feed, or raw
+    decoded NMEA) will likely need new aliases added.
+  - The speed-outlier filter's default (`max_speed_mps=25.0`, ~49 knots) and the
+    interpolation uncertainty heuristics were sanity-checked only against straight-line
+    synthetic tracks moving at a few m/s — real vessel behavior (ports, anchorages,
+    maneuvering, AIS class B's longer broadcast intervals) is not represented.
+  - `velocity_vector_mps`/`offset_latlon`'s equirectangular approximation is fine at
+    AIS-interval distances but was never checked against, e.g., a long AIS blackout
+    spanning a large fraction of the Earth's curvature.
 
 ## Next
 
-- Download a small real subset per `scripts/download_xview3_subset.md` and re-run both
-  `marlin.data` and `marlin.sar` against it — confirms or corrects every assumption
-  listed above, most importantly the CFAR threshold.
-- Define remaining shared schemas (`AISMessage`, `AISTrack`, `AssociationResult`,
-  `AnomalyRecord`) as pydantic/dataclass models — continues P4 (`SARDetection` is done).
-- Start P3 (AIS processing) — the other half of what the association engine (P6, the
-  project's primary contribution) will need.
+- Download a small real subset per `scripts/download_xview3_subset.md` and re-run
+  `marlin.data`/`marlin.sar` against it — confirms or corrects every real-data
+  assumption listed above, most importantly the CFAR threshold.
+- Find and load a small real AIS sample (e.g. Marine Cadastre's public downloads) and
+  re-run `marlin.ais` against it.
+- Define remaining shared schemas (`AISTrack`, `AssociationResult`, `AnomalyRecord`) as
+  pydantic/dataclass models — continues P4.
+- Start P5 (synthetic AIS/SAR scenario generator for *controlled association tests* —
+  distinct from the per-module synthetic generators already built) or go straight to P6
+  (the association engine, the project's primary contribution), now that both module A
+  and module B produce typed, uncertainty-aware output for it to consume.
