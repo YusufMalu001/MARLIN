@@ -5,11 +5,13 @@ Running log for MARLIN. Updated at the end of every task.
 ## Checklist
 
 - [x] **P1 — Data**: xView3 scene/label loading, official-split handling, deterministic
-      subset selection, tiling, label->YOLO conversion, scene density stats — all built
-      and tested against a synthetic scene generator (no real xView3 data on this
-      machine yet; see Open issues)
+      subset selection, tiling, label->YOLO conversion, scene density stats — built and
+      tested against a synthetic scene generator; **real xView3 data now present**
+      (official "tiny set": 5 train + 2 validation scenes, see Open issues)
 - [x] **P2 — Detector**: CFAR baseline SAR vessel detector (module A) — classical CV,
-      not deep learning (torch/ultralytics come later); tested against synthetic scenes
+      not deep learning; tested against synthetic scenes
+- [ ] **P2b — YOLO detector**: fine-tuned YOLO SAR vessel detector (module A, second
+      detector) against real data — in progress
 - [x] **P3 — AIS**: AIS loading/cleaning, per-mmsi tracks, interpolation with method +
       uncertainty (module B); tested against a synthetic AIS track generator (no real
       AIS feed/export on this machine; see Open issues)
@@ -197,9 +199,25 @@ Running log for MARLIN. Updated at the end of every task.
   updated to target 3.14. The `.venv/` already built on 3.14 needs no changes.
 - `uv` is still not installed in this environment for the reason above; `venv` + `pip`
   remains the working setup path. Revisit if `uv`-specific tooling becomes necessary.
-- **No real xView3 data on this machine.** All of P1 (`marlin.data`) is implemented and
-  tested only against `marlin.data.synthetic`. Real-data risks to revisit once scenes
-  are downloaded (see `scripts/download_xview3_subset.md`):
+- **Real xView3 data downloaded (2026-12-18).** Official "tiny set" from the challenge
+  download page: 5 train scenes (`05bc615a9b0e1159t`, `2899cfb18883251bt`,
+  `72dba3e82f782f67t`, `cbe4ad26fe73f118t`, `e98ca5aba8849b06t`) and 2 validation
+  scenes (`590dd08f71056cacv`, `b1844cde847a3942v`), each with the full channel set
+  (`VV_dB`, `VH_dB`, `bathymetry`, `owiMask`, `owiWindDirection`, `owiWindQuality`,
+  `owiWindSpeed`). Downloaded via presigned S3 URLs from the official xView3 site,
+  SHA-1 verified against the checksums published on that page — all 7 matched.
+  Official label CSVs (`data/train.csv`, `data/validation.csv`, `data/public.csv` —
+  the latter is the held-out test split) also downloaded directly; cross-checked that
+  every one of these 7 scene IDs has real label rows (523 across the 5 train scenes,
+  1362 across the 2 validation scenes). This is a genuine subset of the official
+  split, not a custom one — no scenes were excluded or regrouped.
+  `data/train_images`/`data/val_images`/`data/train_labels` (the original xView 2018
+  electro-optical object-detection dataset — unrelated to xView3-SAR, confused by
+  name only) were present briefly and have since been replaced by the correct data;
+  nothing from that dataset was used.
+- Real-data risks below now partially resolved for P1/P2b against these 7 scenes;
+  risks not yet revisited remain for `marlin.sar`'s CFAR path, which hasn't been
+  re-run against real data yet:
   - `owiMask` land/ice/no-data encoding is *assumed* (0 = valid ocean) in
     `tiling.tile_valid_mask` / `OWI_MASK_VALID_VALUE` — confirm against the actual data
     card / a real file's value distribution.
@@ -256,3 +274,11 @@ Running log for MARLIN. Updated at the end of every task.
   models — continues P4.
 - Start P8 (anomaly / review-priority scoring, module D) — it consumes
   `AssociationResult`s, which now exist.
+- **P2b in progress**: real YOLO fine-tuning for the SAR detector against the 7 real
+  scenes above. `torch==2.16.0` and `ultralytics==8.4.246` install and import cleanly
+  on Python 3.14 (no compatibility blocker, resolving the earlier open question) —
+  installed from the CPU-only wheel index
+  (`pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`)
+  since this machine has no GPU; the default PyPI wheel pulls ~4GB of unusable CUDA
+  libraries, so this is the installation path to use here, not plain `pip install
+  torch`.

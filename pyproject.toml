@@ -20,6 +20,9 @@ dependencies = [
   "matplotlib",
   "folium",
   "pyarrow",
+  "torch>=2.16.0",
+  "torchvision>=0.29.2",
+  "ultralytics>=8.4.246",
 ]
 
 [project.optional-dependencies]
