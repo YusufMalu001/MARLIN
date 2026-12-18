@@ -19,6 +19,7 @@ dependencies = [
   "rasterio",
   "matplotlib",
   "folium",
+  "pyarrow",
 ]
 
 [project.optional-dependencies]
