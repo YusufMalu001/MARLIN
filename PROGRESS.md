@@ -8,7 +8,8 @@ Running log for MARLIN. Updated at the end of every task.
       subset selection, tiling, label->YOLO conversion, scene density stats — all built
       and tested against a synthetic scene generator (no real xView3 data on this
       machine yet; see Open issues)
-- [ ] **P2 — Detector**: SAR vessel detection (module A)
+- [x] **P2 — Detector**: CFAR baseline SAR vessel detector (module A) — classical CV,
+      not deep learning (torch/ultralytics come later); tested against synthetic scenes
 - [ ] **P3 — AIS**: AIS loading and processing (module B)
 - [ ] **P4 — Normalization**: shared schemas, coordinate/time normalization across SAR and AIS
       (`RunConfig` done; detection/track/association/anomaly schemas not yet started)
@@ -85,6 +86,35 @@ Running log for MARLIN. Updated at the end of every task.
   caveats to verify URLs/bucket names against the current official source, since this
   doc may go stale.
 - `pyproject.toml`: added `pyarrow` (needed for the YOLO sidecar's parquet output).
+- **`marlin.sar` (SAR vessel detector, P2)** — a classical cell-averaging CFAR baseline,
+  deliberately not a trained model: CLAUDE.md defers torch/ultralytics to later, and CFAR
+  needs no training data, so it unblocks tiling -> detection -> (future) association
+  immediately. Also tested only against `marlin.data.synthetic` (extended to inject a
+  small vessel radar-return signal into VV/VH at each label point — without it the
+  clutter has nothing in it to detect).
+  - `schemas.py`: `CFARConfig`, `NMSConfig`, `SARDetection` (pydantic).
+  - `cfar.py`: `cfar_threshold()` — per-pixel local background mean + k·std from a ring
+    window (outer window minus an inner "guard" window, via box-filter sums so it's
+    vectorized, not a per-pixel Python loop); `detect_candidates()` — connected regions
+    above threshold, one candidate per region at its brightest pixel.
+  - `nms.py`: greedy non-max suppression, highest score wins within `min_distance_px`.
+  - `detector.py`: `detect_in_tile()` (CFAR + NMS + the tile's `owi_mask`-derived land
+    exclusion, then maps tile-local candidates to scene pixel + lon/lat) and
+    `detect_in_scene()` (runs every tile, then NMS again in scene coordinates to merge
+    the near-duplicate detections tile overlap produces).
+  - `metrics.py`: `match_detections_to_labels()` — greedy nearest-neighbor matching
+    (highest-score detection first) within a pixel-distance tolerance, giving
+    precision/recall/F1. Explicitly documented as a detector sanity check, not xView3's
+    official scoring metric — that belongs in `marlin.eval` once it exists.
+  - **Real finding, not a guess**: `CFARConfig`'s textbook-typical `threshold_factor=3.0`
+    produced 511 false-positive detections for 10 real vessels on a 600x600 synthetic
+    scene (precision 0.02, recall 1.0) — expected, since a 600x600 scene has ~360k
+    pixels and even a ~0.1%-per-pixel false-alarm rate adds up across all of them.
+    Swept `threshold_factor` from 3.0 to 6.0 against the same scene; 5.0 was the
+    smallest value with zero false positives (precision/recall/F1 all 1.0), so that
+    became the new default. See `scripts/run_sar_baseline_sanity.py` /
+    `configs/sar_baseline_synthetic_sanity.yaml` to reproduce.
+  - Tests: 20 passing (CFAR, NMS, detector, metrics, one full pipeline integration test).
 
 ## Open issues / decisions
 
@@ -108,14 +138,18 @@ Running log for MARLIN. Updated at the end of every task.
     xView3 ID pattern; unverified against real IDs from RCM/RS2/S1 sensors.
   - YOLO box sizing from `vessel_length_m` assumes square pixels and a fixed
     length-to-box mapping; not validated against any real detector's expectations.
-- `uv` is still not installed in this environment for the reason given above; `venv` +
-  `pip` remains the working setup path. Revisit if `uv`-specific tooling becomes
-  necessary.
+  - **CFAR's real backscatter statistics are not Gaussian clutter** the way the
+    synthetic generator's are (real sea clutter has heavier tails, and real wave/wind
+    conditions add structure) — `threshold_factor=5.0` was measured against one
+    synthetic scene and should not be trusted as a good value for real data without
+    re-measuring.
 
 ## Next
 
-- Download a small real subset per `scripts/download_xview3_subset.md` and re-run
-  `marlin.data` against it — confirms or corrects the assumptions listed above.
-- Define remaining shared schemas (`SARDetection`, `AISMessage`, `AISTrack`,
-  `AssociationResult`, `AnomalyRecord`) as pydantic/dataclass models — continues P4.
-- Start P2 (SAR vessel detector) or P3 (AIS processing), whichever the user wants first.
+- Download a small real subset per `scripts/download_xview3_subset.md` and re-run both
+  `marlin.data` and `marlin.sar` against it — confirms or corrects every assumption
+  listed above, most importantly the CFAR threshold.
+- Define remaining shared schemas (`AISMessage`, `AISTrack`, `AssociationResult`,
+  `AnomalyRecord`) as pydantic/dataclass models — continues P4 (`SARDetection` is done).
+- Start P3 (AIS processing) — the other half of what the association engine (P6, the
+  project's primary contribution) will need.
