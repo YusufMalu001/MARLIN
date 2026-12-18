@@ -14,10 +14,14 @@ Running log for MARLIN. Updated at the end of every task.
       uncertainty (module B); tested against a synthetic AIS track generator (no real
       AIS feed/export on this machine; see Open issues)
 - [ ] **P4 — Normalization**: shared schemas, coordinate/time normalization across SAR and AIS
-      (`RunConfig`, `SARDetection`, `AISMessage`/`InterpolatedPosition` done;
-      `AISTrack`/`AssociationResult`/`AnomalyRecord` not yet started)
-- [ ] **P5 — Simulator**: synthetic AIS/SAR scenario generator for controlled association tests
-- [ ] **P6 — Association**: SAR-AIS association engine (module C, primary contribution)
+      (`RunConfig`, `SARDetection`, `AISMessage`/`InterpolatedPosition`, `AssociationResult`
+      done; `AISTrack` as its own schema and `AnomalyRecord` not yet started)
+- [ ] **P5 — Simulator**: synthetic AIS/SAR scenario generator for controlled association
+      tests (built directly in `marlin.fusion`'s own tests so far — see P6 below;
+      a dedicated, reusable module is still open)
+- [x] **P6 — Association**: SAR-AIS association engine (module C, **primary
+      contribution**) — gated global (Hungarian) assignment with honest
+      `unmatched_reason`s; tested against hand-built and synthetic-pipeline scenarios
 - [ ] **P7 — Ablations**: association engine ablation studies
 - [ ] **P8 — Anomaly**: anomaly / review-priority scoring (module D)
 - [ ] **P9 — Map/Pipeline**: end-to-end pipeline orchestration and map visualization
@@ -152,6 +156,37 @@ Running log for MARLIN. Updated at the end of every task.
   - Tests: 33 passing, including a full pipeline integration test (messages with a
     dropped point, a duplicate, an outlier, and an invalid position -> cleaning ->
     tracks -> interpolation into the gap and extrapolation before the track start).
+- **`marlin.fusion` (SAR-AIS association engine, P6, the project's primary
+  contribution)**:
+  - `schemas.py`: `AssociationResult`, `AssociationStatus`, `UnmatchedReason`
+    (`association_failure` / `non_vessel` / `no_ais_available` / `uncertain`),
+    `AssociationConfig`. Per CLAUDE.md: `non_vessel` is a value this module *never
+    sets itself* — it has no detection-level classification to base that on; it's left
+    for a caller that does.
+  - `engine.py`: `associate_detections()`. For every AIS track, interpolates its
+    position at the scene's acquisition time (`marlin.ais.interpolate`, carrying its
+    `method`/`uncertainty_m` straight through). Each candidate gets a gate radius =
+    `max_gate_distance_m + uncertainty_multiplier * uncertainty_m` — a less-certain AIS
+    position gets more benefit of the doubt. Out-of-gate pairs are penalized to a large
+    finite cost, then **`scipy.optimize.linear_sum_assignment`** (Hungarian algorithm)
+    solves one global one-to-one assignment minimizing total distance, so two
+    detections can never both "win" the same vessel silently — this was a deliberate
+    design choice over a naive greedy nearest-match loop, which can mis-pair in exactly
+    that competing-detections scenario (see
+    `test_global_assignment_minimizes_total_distance_not_greedy`).
+  - Every unmatched detection gets a specific, principled `unmatched_reason`, not just
+    "no match": `no_ais_available` (nothing within `no_ais_search_radius_m` at all),
+    `uncertain` (a plausible candidate existed within *its own* gate but lost the
+    global assignment to a different detection — contention, not absence), or
+    `association_failure` (the nearest candidate existed but was still outside its own
+    gate — a genuine miss).
+  - `summary.py`: `summarize_associations()` — match rate, mean distance/uncertainty
+    for matched results, counts per `unmatched_reason` — for P7 ablations and the P10
+    report, not a report metric on its own.
+  - Tests: 12 passing (gating, contention/tie-break, global-optimality-vs-greedy,
+    uncertainty-driven gate widening, `no_ais_available` vs `association_failure`
+    vs `uncertain`), plus one full pipeline integration test (synthetic scene -> CFAR
+    detection -> association against AIS built for only half the vessels).
 
 ## Open issues / decisions
 
@@ -193,6 +228,18 @@ Running log for MARLIN. Updated at the end of every task.
   - `velocity_vector_mps`/`offset_latlon`'s equirectangular approximation is fine at
     AIS-interval distances but was never checked against, e.g., a long AIS blackout
     spanning a large fraction of the Earth's curvature.
+- **`marlin.fusion`'s gating parameters are untuned** — `AssociationConfig`'s
+  `max_gate_distance_m=1000.0`, `uncertainty_multiplier=2.0`, and
+  `no_ais_search_radius_m=50_000.0` are reasonable-sounding defaults, not values
+  measured against any real or even synthetic benchmark the way `marlin.sar`'s CFAR
+  `threshold_factor` was. This is the natural subject for P7's ablations once there's a
+  real (or at least more realistic, paired SAR+AIS) scenario to tune against — don't
+  report these as validated.
+- **P5 is still informal.** The association engine's tests build small scenario
+  fixtures ad hoc (hand-built tracks in `tests/fusion/test_engine.py`, and one
+  synthetic-scene-plus-synthetic-AIS case in the integration test) rather than through
+  a dedicated, reusable "paired SAR/AIS scenario" generator module. That's worth
+  building properly before P7's ablations need many such scenarios.
 
 ## Next
 
@@ -201,9 +248,11 @@ Running log for MARLIN. Updated at the end of every task.
   assumption listed above, most importantly the CFAR threshold.
 - Find and load a small real AIS sample (e.g. Marine Cadastre's public downloads) and
   re-run `marlin.ais` against it.
-- Define remaining shared schemas (`AISTrack`, `AssociationResult`, `AnomalyRecord`) as
-  pydantic/dataclass models — continues P4.
-- Start P5 (synthetic AIS/SAR scenario generator for *controlled association tests* —
-  distinct from the per-module synthetic generators already built) or go straight to P6
-  (the association engine, the project's primary contribution), now that both module A
-  and module B produce typed, uncertainty-aware output for it to consume.
+- Build P5 properly: a reusable module generating paired SAR-scene + AIS-track
+  scenarios with known ground-truth associations (including deliberately unmatched
+  cases), rather than the ad hoc fixtures `marlin.fusion`'s tests use today.
+- P7: ablate `AssociationConfig`'s gating parameters once P5 exists to ablate against.
+- Define remaining shared schemas (`AISTrack`, `AnomalyRecord`) as pydantic/dataclass
+  models — continues P4.
+- Start P8 (anomaly / review-priority scoring, module D) — it consumes
+  `AssociationResult`s, which now exist.
