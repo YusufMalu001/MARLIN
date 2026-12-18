@@ -13,15 +13,9 @@ from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 
-from marlin.ais.geo import EARTH_RADIUS_M
+from marlin.ais.geo import offset_latlon
 
 KNOTS_PER_MPS = 1.943_844
-
-
-def _offset_latlon(lat: float, lon: float, north_m: float, east_m: float) -> tuple[float, float]:
-    new_lat = lat + math.degrees(north_m / EARTH_RADIUS_M)
-    new_lon = lon + math.degrees(east_m / (EARTH_RADIUS_M * math.cos(math.radians(new_lat))))
-    return new_lat, new_lon
 
 
 def generate_synthetic_track(
@@ -54,18 +48,18 @@ def generate_synthetic_track(
         if i > 0:
             north_m = speed_mps * interval_s * math.cos(heading_rad)
             east_m = speed_mps * interval_s * math.sin(heading_rad)
-            lat, lon = _offset_latlon(lat, lon, north_m, east_m)
+            lat, lon = offset_latlon(lat, lon, north_m, east_m)
 
         point_lat, point_lon = lat, lon
         if position_noise_m > 0:
-            point_lat, point_lon = _offset_latlon(
+            point_lat, point_lon = offset_latlon(
                 point_lat,
                 point_lon,
                 rng.normal(0.0, position_noise_m),
                 rng.normal(0.0, position_noise_m),
             )
         if i in outlier_indices:
-            point_lat, point_lon = _offset_latlon(point_lat, point_lon, outlier_jump_m, 0.0)
+            point_lat, point_lon = offset_latlon(point_lat, point_lon, outlier_jump_m, 0.0)
         if i in drop_indices:
             continue
 
