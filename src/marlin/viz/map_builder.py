@@ -192,7 +192,7 @@ def _anomaly_table_html(anomalies: list[AnomalyRecord]) -> str:
 
 
 _LEGEND_HTML = f"""
-<div style="position: fixed; top: 10px; right: 10px; z-index: 9999;
+<div style="position: fixed; bottom: 10px; right: 10px; z-index: 9999;
             background: white; border: 1px solid #999; padding: 8px;
             font-size: 12px;">
   <b>Legend</b><br>
