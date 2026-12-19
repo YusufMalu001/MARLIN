@@ -111,7 +111,22 @@ Running log for MARLIN. Updated at the end of every task.
       - **SIMULATION-BASED**: simulated AIS over real SAR ground truth, per
         `marlin.fusion.simulate`'s own caveat — not real-world validated
         association performance.
-- [ ] **P8 — Anomaly**: anomaly / review-priority scoring (module D)
+- [x] **P8 — Anomaly**: anomaly / review-priority scoring (module D,
+      `marlin.anomaly`) — all five categories built and tested:
+      `unmatched_scoring` (category 1, from Module C's unmatched output),
+      `loitering` (IsolationForest per `VesselClass`), `route_deviation`
+      (dead-reckoning error + DBSCAN route-cluster noise), `speed_anomaly`
+      (robust MAD z-score + LocalOutlierFactor cross-check),
+      `transmission_gap` (pure statistics, per-track self-baseline).
+      `wording.py` makes the "never say illegal/suspicious vessel/dark
+      vessel, use deserves review" rule structural (a pydantic validator on
+      `AnomalyRecord.evidence`, not just a tested convention).
+      `evaluation.py` injects labeled synthetic anomalies and reports
+      PR-AUC/precision@K/event-level recall per category, plus an
+      AIS-only-vs-SAR+AIS comparison for hypothesis 4 — real numbers below.
+      `sequence_stub.py` (`SequenceAnomalyDetector`) is an intentionally
+      unimplemented stretch goal, same pattern as `JPDAAssociator`.
+      `output.py` is the first reusable GeoJSON/CSV writer pair in the repo.
 - [ ] **P9 — Map/Pipeline**: end-to-end pipeline orchestration and map visualization
 - [ ] **P10 — Report**: final written report, built only from real `outputs/` runs
 
@@ -276,6 +291,63 @@ Running log for MARLIN. Updated at the end of every task.
     vs `uncertain`), plus one full pipeline integration test (synthetic scene -> CFAR
     detection -> association against AIS built for only half the vessels).
 
+- **P8 — Anomaly intelligence (`marlin.anomaly`), real evaluation run.**
+  `python scripts/run_anomaly_eval.py configs/run_anomaly_eval.yaml` ran for real
+  against 2 real xView3 TRAIN-split scenes (`dense_easy` preset, 181 simulated AIS
+  tracks total, 29 AIS-unmatched detections), injecting labeled synthetic anomalies
+  (~13 injected events per injectable category, ~7% base rate) and scoring all five
+  categories:
+
+  | category | PR-AUC | precision@K | event-level recall | n_injected |
+  |---|---|---|---|---|
+  | loitering | 0.338 | 0.500 | 0.231 | 13 |
+  | route_deviation | 0.193 | 0.238 | 0.545 | 11 |
+  | speed_anomaly | 0.535 | 0.565 | 1.000 | 13 |
+  | transmission_gap | 0.162 | 0.125 | 1.000 | 13 |
+
+  (random-baseline PR-AUC at this base rate is ~0.07, so every category beats
+  chance, but by very different margins.) **Negative/mixed result, reported
+  honestly, not re-tuned to look nicer:**
+  - `speed_anomaly` is the strongest detector (PR-AUC 0.535, perfect recall) - the
+    injected speed spike is a large, instantaneous, unambiguous signal relative to
+    a MAD-based z-score.
+  - `loitering` and `route_deviation` score markedly worse than `speed_anomaly`
+    despite both having a dedicated passing unit test
+    (`tests/anomaly/test_loitering.py`'s injected-loitering-scores-higher case) -
+    the difference is the *shape* of the injected anomaly. The unit test injects a
+    track that loiters for its *entire* duration; the evaluation's synthetic
+    injector perturbs only a short window (8 of ~13 points) within an otherwise
+    normally-moving track. `dwell_time_s_within_radius` is computed against the
+    *whole track's* centroid, not a sliding window, so a brief loitering episode
+    inside a longer transit doesn't reliably pull the global dwell-time feature
+    far from a normal track's. This is a real, understood limitation of the
+    global (non-windowed) feature design, not a bug - documented here rather than
+    quietly re-tuned. Follow-up: a windowed/sliding version of
+    `dwell_time_s_within_radius` would likely recover much of this gap.
+  - `transmission_gap`'s PR-AUC (0.162) is the weakest despite perfect
+    event-level recall - every injected gap is flagged `review_recommended`, but
+    so are many *other* tracks, because `marlin.fusion.simulate`'s own
+    `gap_probability=0.1` already creates natural AIS gaps unrelated to the
+    injection, and a track with few total gaps falls back to a fixed threshold
+    that a single natural gap can also exceed. The detector isn't wrong to flag
+    these - a real, unexplained gap is exactly what this category is for - but it
+    means precision@K is diluted by gaps the simulator itself introduced, not an
+    artifact of a broken detector.
+  - **AIS-only vs SAR+AIS (hypothesis 4)**: of 29 unmatched detections, withholding
+    Module C's reason/margin evidence (`ais_only`) flagged 20 *more* detections
+    `review_recommended` than scoring with the real evidence - i.e. in this run,
+    the richer association evidence made category 1 *more conservative*, not more
+    sensitive (the reason-based base scores for `no_ais_available` sit below the
+    ais-only scoring's neutral 0.5 prior for most of these). The evidence clearly
+    changes the flag (hypothesis 4's core claim), but not in the direction that
+    would be assumed without checking - reported as found. This synthetic setup
+    can only show the evidence *changes* the flag, never that it makes the flag
+    *more correct*: there is no independent review-worthiness ground truth here.
+  - Outputs: `outputs/anomaly_eval_v1/{anomalies.csv, anomalies.geojson,
+    results.json}`. **SIMULATION-BASED** throughout - measures whether each
+    detector recovers an anomaly the simulator planted, never real-world anomaly
+    detection performance.
+
 ## Open issues / decisions
 
 - **Python version — resolved**: originally targeted 3.11, but only 3.14 was available
@@ -411,10 +483,11 @@ Running log for MARLIN. Updated at the end of every task.
   `unmatched_cost_threshold=1.0`, validation `precision=0.533, recall=0.578,
   f1=0.552`. **Simulation-based** (simulated AIS over real SAR ground truth, per
   `marlin.fusion.simulate`'s caveat) — not real-world validated performance.
-- Define remaining shared schemas (`AISTrack`, `AnomalyRecord`) as pydantic/dataclass
-  models — continues P4.
-- Start P8 (anomaly / review-priority scoring, module D) — it consumes
-  `AssociationResult`s, which now exist.
+- `AnomalyRecord` is now defined (`marlin.anomaly.schemas`), completing P4's
+  remaining schema gap. **P8: done, real numbers above.**
+- Start P9 (end-to-end pipeline + interactive map, `marlin.pipeline`/`marlin.viz`)
+  - it wires modules A-D together and reuses `marlin.anomaly.output`'s
+  GeoJSON/CSV writers directly for `anomalies.geojson`.
 - **Real training crashed and was resumed (2026-12-18 ~22:53 IST)**: the kernel's OOM
   killer terminated the original background training process at epoch 16/60 (batch 8,
   other apps on the machine were under memory pressure at the same time - not caused
