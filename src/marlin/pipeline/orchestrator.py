@@ -186,6 +186,7 @@ def run_from_real_scene(
     config: RunConfig,
     config_path: Path,
     out_dir: Path,
+    weights_path: str | None = None,
 ) -> RunSummary:
     if ais_path is None:
         raise FileNotFoundError(
@@ -196,7 +197,7 @@ def run_from_real_scene(
         raise FileNotFoundError(f"AIS file not found: {ais_path}")
 
     logger.info("detecting vessels in scene %s (split=%s)", scene_id, split)
-    detections = detect_scene(scene_id, split, config)
+    detections = detect_scene(scene_id, split, config, weights_path)
     detections_df = pd.DataFrame.from_records(
         [d.model_dump() for d in detections], columns=list(_DETECTION_COLUMNS)
     )

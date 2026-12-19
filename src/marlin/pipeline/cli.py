@@ -83,6 +83,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             config=config,
             config_path=config_path,
             out_dir=out_dir,
+            weights_path=args.weights,
         )
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -100,6 +101,15 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--scene", required=True, help="scene_id under data/raw/<split>/")
     run_parser.add_argument("--split", default="validation", choices=["train", "validation"])
     run_parser.add_argument("--ais", default=None, help="path to a real AIS CSV")
+    run_parser.add_argument(
+        "--weights",
+        default=None,
+        help=(
+            "explicit detector weights .pt path (default: resolve_weights_path()'s "
+            "pre-crash-only default - pass this to use the real best checkpoint across "
+            "a resumed training chain instead)"
+        ),
+    )
     run_parser.add_argument(
         "--config", default=None, help="config YAML (default configs/pipeline.yaml)"
     )
