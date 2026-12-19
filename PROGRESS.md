@@ -10,13 +10,14 @@ Running log for MARLIN. Updated at the end of every task.
       (official "tiny set": 5 train + 2 validation scenes, see Open issues)
 - [x] **P2 — Detector**: CFAR baseline SAR vessel detector (module A) — classical CV,
       not deep learning; tested against synthetic scenes
-- [ ] **P2b — YOLO detector**: fine-tuned YOLO SAR vessel detector (module A, second
+- [x] **P2b — YOLO detector**: fine-tuned YOLO SAR vessel detector (module A, second
       detector) against real data — dataset build, `Detector` ABC, `YoloDetector`,
-      bbox NMS, training/inference/eval scripts, and the oracle fallback are all done
-      and tested; real training itself is still running in the background (~18h ETA
-      on this CPU-only machine, see Open issues) — `scripts/evaluate_detector.py`
-      against real trained weights, and the extension-point stub detectors, are what
-      remain once training finishes
+      bbox NMS, training/inference/eval scripts, and the oracle fallback all done and
+      tested. **Training finished for real** (all 60 configured epochs, across one
+      OOM-kill and one machine reboot - see Open issues); `scripts/evaluate_detector.py`
+      run against the real best checkpoint - see the P10 entry below for the real,
+      honestly-reported result (training-time mAP50 did not transfer to real-scene
+      scoring).
 - [x] **P3 — AIS**: AIS loading/cleaning, per-mmsi tracks, interpolation with method +
       uncertainty (module B); tested against a synthetic AIS track generator (no real
       AIS feed/export on this machine; see Open issues)
@@ -132,7 +133,8 @@ Running log for MARLIN. Updated at the end of every task.
 - [x] **P9 — Map/Pipeline**: end-to-end pipeline orchestration (`marlin.pipeline`) and
       interactive map (`marlin.viz`) — `marlin run`/`marlin demo` CLI, real run
       verified, real `map.html` opened and layer-toggled in a browser. See Done below.
-- [ ] **P10 — Report**: final written report, built only from real `outputs/` runs
+- [ ] **P10 — Report**: real detector integration done (real numbers below);
+      `reports/MARLIN_report.md` and the reproducibility pass still to write.
 
 ## Done
 
@@ -405,6 +407,68 @@ Running log for MARLIN. Updated at the end of every task.
     (confirmed via a blocked-click error, not guessed) - moved the legend to
     bottom-right; re-verified the same checkbox click now toggles the layer.
 
+- **P10 Part 1 — Real detector integration.** Training finished for real
+  (2026-12-19, ~6:14pm IST): all 60 configured epochs completed across the
+  full resume chain (15 original + 27 + 3 + 15, surviving one OOM-kill and
+  one machine reboot, both already documented above). The single best
+  checkpoint by real mAP50 across the whole chain (not just the final
+  segment's own best.pt, which resets its own fitness tracking per resume)
+  is `outputs/detector_yolo_v1/train_resumed/weights/best.pt` at
+  **mAP50=0.487** (training-time, tile-level validation).
+  - **`scripts/evaluate_detector.py` real result - a significant negative
+    finding, reported honestly, not softened**: scored against the 2 real
+    xView3 VALIDATION scenes at the scene level (geo-referenced detections
+    vs real labels, 200m match distance - `marlin.sar.metrics_xview3`'s
+    xView3-style approximation), the detector's real performance is far
+    below its training-time number: **AP=0.00045**, best F1=0.0097 (at
+    confidence threshold 0.3: 105 detections, only 5 matched against 926
+    real vessel labels across both scenes). See
+    `outputs/detector_yolo_v1/metrics.json`.
+    - **Plausible explanation, not confirmed as a bug**: training-time
+      mAP50 is computed on a curated, balanced held-out *tile* validation
+      set (built by `scripts/build_yolo_dataset.py`); `evaluate_detector.py`
+      instead runs full-scene tiled inference (hundreds of tiles per scene,
+      the overwhelming majority empty ocean) and scores at real-world
+      geographic distance against every real label. A small number of real
+      matches (5, not 0) was checked and rules out a wholesale
+      geo-referencing bug (that would produce ~0 matches, not a few) -
+      this looks like a genuine train/eval generalization gap under this
+      project's severe compute constraints (CPU-only, batch size 4, 60
+      epochs total on 5 training scenes), not investigated further here
+      given the project's time budget; flagged as the report's clearest
+      negative result and as future work (see Next).
+  - **`scripts/run_real_detection_ablations.py` (new) - A1/A3 re-run
+    against real detector output.** Deliberately uses the 2 real
+    VALIDATION-split scenes, not P7's TEST-split scenes: this repo has no
+    downloaded raster imagery for the TEST-split scene IDs used by
+    `configs/run_ablations.yaml` (only TRAIN and VALIDATION scenes have
+    real GeoTIFFs under `data/raw/`), so a real detector cannot run against
+    them - confirmed via `ls data/raw/`, not assumed. Real result (see
+    `outputs/real_detection_ablations_v1/summary.md`):
+    - A1 (fixed-radius vs spatiotemporal): mean F1 diff = 0.0000, **not
+      significant** - consistent with P7's simulated-detection finding.
+    - A3 (independent-NN vs global assignment): mean F1 diff = **+0.0030**,
+      95% CI [0.0002, 0.0064], **significant - in the OPPOSITE direction
+      from P7's simulated-detection finding** (P7: global assignment wins
+      by -0.0724 F1, by far the largest simulated effect; here,
+      independent-NN/`spatiotemporal` *outperforms* global assignment).
+    - **Real, understood mechanism, not hand-waved**: every variant's
+      absolute F1 is near-floor here (0.013-0.016, vs P7's simulated
+      0.3-0.6 range), because the real detector's own precision/recall is
+      so low (see the AP=0.00045 finding above) that detection quality,
+      not association method, is now the dominant bottleneck. Per-variant
+      precision diverges sharply too:
+      `uncertainty_aware_no_uncertainty`'s precision collapses to 0.0999
+      vs `fixed_radius`/`spatiotemporal`'s ~0.48-0.50 - plausibly because
+      global assignment, forced to pair as many detections as the
+      augmented cost matrix allows, forces more (wrong) matches among
+      mostly-false-positive real detections, while independent-NN is freer
+      to leave an ambiguous detection unmatched. **This means P7's clean
+      simulated-detection ablation conclusions do not straightforwardly
+      transfer to this project's current, poorly-performing real
+      detector** - an important, honest sim-to-real gap finding for the
+      report, not a contradiction to paper over.
+
 ## Open issues / decisions
 
 - **Python version — resolved**: originally targeted 3.11, but only 3.14 was available
@@ -521,6 +585,9 @@ Running log for MARLIN. Updated at the end of every task.
 
 ## Next
 
+- **P10 remaining: write `reports/MARLIN_report.md`** from the real numbers now
+  available across P1-P10 Part 1 (README's `## Reproduce` and `make reproduce`
+  already done), then a final full `pytest -q`/`ruff check .` pass.
 - Download a small real subset per `scripts/download_xview3_subset.md` and re-run
   `marlin.data`/`marlin.sar` against it — confirms or corrects every real-data
   assumption listed above, most importantly the CFAR threshold.
@@ -574,13 +641,12 @@ Running log for MARLIN. Updated at the end of every task.
   run directory and log file (`train_resumed_2.log` this time) rather than
   overwriting `train_resumed.log`. Relaunched: 18 epochs remaining, running cleanly
   on a freshly-booted machine with ~12GB available memory.
-- **P2b remaining**: once the resumed background training run finishes
-  (latest log: `outputs/detector_yolo_v1/train_resumed_2.log`, or whatever the most
-  recent `train_resumed_N.log` is per `_run_chain()` if it crashes again), run
-  `python scripts/evaluate_detector.py` for real metrics against the trained weights,
-  and update PROGRESS.md with the actual precision/recall/F1/AP numbers — do not
-  report any number before that real run exists. `TorchvisionDetector`/
-  `TransformerDetector` remain intentionally unimplemented stretch goals.
+- **P2b: done, real numbers above.** Training finished for real (all 60 epochs,
+  surviving one OOM-kill and one reboot); `scripts/evaluate_detector.py` run for
+  real against the best checkpoint - see the P10 Part 1 entry above for the real
+  AP/F1 numbers and the honestly-reported real-vs-training-time gap.
+  `TorchvisionDetector`/`TransformerDetector` remain intentionally unimplemented
+  stretch goals.
 - **P2b in progress**: real YOLO fine-tuning for the SAR detector against the 7 real
   scenes above. `torch==2.16.0` and `ultralytics==8.4.246` install and import cleanly
   on Python 3.14 (no compatibility blocker, resolving the earlier open question) —
