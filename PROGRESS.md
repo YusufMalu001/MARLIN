@@ -138,6 +138,17 @@ Running log for MARLIN. Updated at the end of every task.
       `outputs/`/`configs/` file, H1-H7 hypothesis verdicts), and the
       reproducibility pass (`README.md`'s `## Reproduce`, `make reproduce`) —
       all done. See Done below.
+- [x] **P11 — Real AIS integration**: real Norwegian Kystverket HAIS data
+      acquired (free, raw per-vessel, via a real order submitted at
+      hais.kystverket.no) for one of this repo's real downloaded scenes;
+      wired into `marlin run` end to end against the real trained detector.
+      Along the way: real acquisition times sourced from
+      `ESA_xView3_sceneName_mapping.csv` (resolving a long-open gap), two
+      real bugs found and fixed (AIS loader column aliases, a NaT
+      query_time crash), and a real performance limitation found and
+      scoped around (pooled DBSCAN over a full day's AIS messages). First
+      real-AIS run of the whole pipeline — see Done below for real
+      numbers.
 
 ## Done
 
@@ -488,6 +499,84 @@ Running log for MARLIN. Updated at the end of every task.
   confirmed correct). Final full-suite check for this task:
   `pytest -q && ruff check .` -> 318 passed, all checks passed.
 
+- **P11 — Real AIS integration, first real-AIS run of the whole pipeline.**
+  Researched real, raw, per-vessel AIS sources matching this repo's 7
+  downloaded scenes (Kystverket/Kystdatahuset, Global Fishing Watch, Danish
+  Maritime Authority, EMODnet, NOAA Marine Cadastre); only Kystverket's free
+  Norwegian HAIS portal (hais.kystverket.no) offered a real, raw per-vessel
+  match — scene `72dba3e82f782f67t` (North Sea, real acquisition
+  2020-07-18T17:18:39Z, sourced from `ESA_xView3_sceneName_mapping.csv` —
+  see below). Submitted a real order (WKT polygon over the scene's real
+  bounding box, dates 2020-07-18/19, CSV format) and received real data:
+  1,235,438 + 1,175,460 raw AIS position reports across two days, 349
+  unique real vessels in the requested area.
+  - **Real bug found and fixed**: `marlin.ais.loader.COLUMN_ALIASES` didn't
+    recognize Kystverket's real column names (`date_time_utc`,
+    `course_over_ground`, `true_heading`, `speed_over_ground`) — would
+    have raised `ValueError: missing required columns ... ['timestamp']`
+    on first real load. Fixed; regression test added
+    (`tests/ais/test_loader.py::test_loads_kystverket_hais_style_columns`).
+  - **Real gap resolved**: real xView3 scene IDs are opaque and carry no
+    parseable date (confirmed earlier — see Open issues), but
+    `data/ESA_xView3_sceneName_mapping.csv` maps each to its real
+    Sentinel-1 product name, which *does* embed a real timestamp. Added
+    `marlin.data.scene_mapping.load_scene_acquisition_times()` and wired
+    it into `XView3Scene.open()` (`mapping_csv` parameter, used
+    automatically by `detect_scene()` via `labels_root`) — every real
+    detection for a mapped scene now carries its true
+    `acquisition_time`, not `None`. Resolves the acquisition-time gap this
+    file has flagged since P2b.
+  - **Real bug found and fixed**: `_finish_pipeline`'s query_time
+    derivation produced `NaT` whenever every detection's `acquisition_time`
+    was `None`, crashing AIS interpolation (`ValueError: Encountered all
+    NA values`). First fix attempt (fall back to `now()`) was itself
+    wrong — caught by a regression test that showed it silently
+    extrapolating a 2020 AIS track years into the future, producing a
+    nonsense projection center. Correct fix: fall back to the AIS data's
+    own median timestamp, bounding any necessary extrapolation to the
+    data's real time range. (`tests/pipeline/
+    test_orchestrator.py::test_run_from_scenario_handles_detections_with_no_acquisition_time`)
+  - **Real performance limitation found, scoped around, not hidden**:
+    `marlin.anomaly.route_deviation.score_route_deviation` pools *every*
+    track's points into one `DBSCAN` call; against the full day's 1.2M
+    real AIS points this did not finish in a practical time on this
+    machine (confirmed healthy memory, just very slow — not a hang).
+    Rather than optimize the clustering code, restricted the real AIS
+    input to a ±1 hour window around the scene's real acquisition instant
+    (110,421 rows, 241 of the 349 vessels) — a well-justified scope choice
+    for associating against one single-instant SAR snapshot, not only a
+    performance workaround, since AIS reports many hours from the
+    acquisition moment carry little real matching signal anyway. The
+    unvectorized pooled-DBSCAN approach itself remains unoptimized -
+    flagged as real future work if a wider AIS window is ever needed.
+  - **Real end-to-end result** (`outputs/real_ais_run_v1/`, scene
+    `72dba3e82f782f67t`, real trained detector
+    `train_resumed/weights/best.pt`, real windowed Kystverket AIS):
+    42 real SAR detections (all low-confidence, score 0.251-0.513),
+    241 real AIS tracks, **1 matched, 0 ambiguous, 41 unmatched**.
+    Unmatched breakdown: `association_failure`=19, `non_vessel`=11 (real
+    detector score below the 0.3 non-vessel threshold), `no_ais_available`=10,
+    `uncertain`=1. Anomaly scores (review-priority, all 241 real tracks):
+    `speed_anomaly` mean 0.593 (105 tracks >0.7), `transmission_gap` mean
+    0.892 (202 tracks >0.7, consistent with Kystverket's variable real
+    reporting intervals), `loitering` mean 0.369, `route_deviation` mean
+    0.008 (near-floor — real North Sea traffic mostly follows the DBSCAN's
+    real pooled "typical route" cluster). **Honest reading**: this is a
+    real, non-simulated run through every pipeline stage, but the near-zero
+    match rate is consistent with, not independent evidence against, the
+    already-documented real-detector generalization gap (P10 Part 1,
+    AP=0.00045) — most of these 42 real detections are themselves plausible
+    false positives rather than real vessels an AIS track could match.
+    This is the project's first real-AIS data point, not a large-sample
+    real-world validation of module C; `marlin.fusion`'s simulated-AIS
+    calibration (P6b) remains the project's only statistically powered
+    association benchmark.
+  - `README.md` rewritten this task to be research-grade: Mermaid
+    architecture diagram, real ablation/calibration/anomaly-eval tables,
+    4 real figures and 3 real UI screenshots under the new tracked
+    `docs/assets/` (since `outputs/` stays gitignored), a real-AIS
+    integration section with the numbers above, and a Limitations section.
+
 ## Open issues / decisions
 
 - **Python version — resolved**: originally targeted 3.11, but only 3.14 was available
@@ -531,12 +620,15 @@ Running log for MARLIN. Updated at the end of every task.
     conditions add structure) — `threshold_factor=5.0` was measured against one
     synthetic scene and should not be trusted as a good value for real data without
     re-measuring.
-- **No real AIS data on this machine.** All of P3 (`marlin.ais`) is implemented and
-  tested only against `marlin.ais.synthetic`. Real-data risks to revisit once a real
-  AIS export is available:
-  - `loader.py`'s column-alias table covers one well-known format (US Coast Guard /
-    Marine Cadastre); a different provider's AIS export (e.g. a commercial feed, or raw
-    decoded NMEA) will likely need new aliases added.
+- **Real AIS data now available for one scene (P11)** — real Kystverket HAIS data
+  for `72dba3e82f782f67t` (North Sea, 2020-07-18/19). `marlin.ais`'s unit tests
+  still exercise `marlin.ais.synthetic` throughout (unchanged, still appropriate for
+  fast/deterministic tests); real-data risks below are now partially addressed by
+  the real P11 run, not fully retired — a single real scene with only 1 real
+  association match is not a broad validation:
+  - `loader.py`'s column-alias table covers US Coast Guard / Marine Cadastre **and
+    now Kystverket HAIS** (P11); a different provider's AIS export (e.g. a
+    commercial feed, or raw decoded NMEA) will likely still need new aliases added.
   - The speed-outlier filter's default (`max_speed_mps=25.0`, ~49 knots) and the
     interpolation uncertainty heuristics were sanity-checked only against straight-line
     synthetic tracks moving at a few m/s — real vessel behavior (ports, anchorages,
@@ -606,6 +698,14 @@ Running log for MARLIN. Updated at the end of every task.
 
 - **P10: done** (see above) - `reports/MARLIN_report.md`, `make reproduce`, and
   the final full test/lint pass are all complete.
+- **P11: done** (see above) - real Kystverket AIS acquired and run end-to-end
+  through `marlin run` against the real trained detector; `README.md` rewritten
+  research-grade with real figures/screenshots/diagrams. Natural follow-ups,
+  not started: vectorize `score_route_deviation`'s pooled DBSCAN so a full-day
+  (or multi-scene) real AIS window is practical; acquire real AIS for one of
+  the other 6 downloaded scenes to get a second real data point; revisit
+  `score_route_deviation`'s per-scene DBSCAN parameters now that real densities
+  (vs synthetic) are known.
 - Download a small real subset per `scripts/download_xview3_subset.md` and re-run
   `marlin.data`/`marlin.sar` against it — confirms or corrects every real-data
   assumption listed above, most importantly the CFAR threshold.
