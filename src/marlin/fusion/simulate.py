@@ -66,6 +66,12 @@ class SimulationConfig:
     # positives / non-vessels), as a fraction of the vessel count.
     sar_false_positive_rate: float = 0.0
     track_half_window_points: int = 6
+    # A documented constant, not a measured value: the simulator has no
+    # real detector behind it, so this stands in for
+    # `SARDetection.pos_uncertainty_m` just well enough that simulated
+    # detections match the real detections-file schema and flow through
+    # `marlin.data.observations.sar_observations_from_detections` unchanged.
+    sar_sigma_m: float = 50.0
 
 
 PRESETS: dict[str, SimulationConfig] = {
@@ -270,6 +276,9 @@ def generate_scenario(
                 "lon": row.detect_lon,
                 "lat": row.detect_lat,
                 "score": float(rng.uniform(0.6, 0.99)),
+                "pos_uncertainty_m": config.sar_sigma_m,
+                "acquisition_time": acquisition_time,
+                "est_length_m": length_m,
             }
         )
 
@@ -329,6 +338,9 @@ def generate_scenario(
                 "lon": lon,
                 "lat": lat,
                 "score": float(rng.uniform(0.1, 0.5)),
+                "pos_uncertainty_m": config.sar_sigma_m,
+                "acquisition_time": acquisition_time,
+                "est_length_m": None,
             }
         )
         ground_truth_rows.append({"det_id": det_id, "mmsi": None, "reason": "non_vessel"})

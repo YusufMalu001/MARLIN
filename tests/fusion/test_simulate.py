@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from marlin.data.observations import sar_observations_from_detections
 from marlin.fusion.simulate import (
     PRESETS,
     SimulationConfig,
@@ -128,3 +129,21 @@ def test_write_scenario_round_trips(tmp_path):
 
     reloaded_detections = pd.read_parquet(tmp_path / "scenario" / "detections.parquet")
     assert len(reloaded_detections) == len(result.detections)
+
+
+def test_detections_match_real_detections_file_schema():
+    """Simulated detections must carry pos_uncertainty_m/acquisition_time/
+    est_length_m, the same columns a real detections file has, so they flow
+    through sar_observations_from_detections unmodified - this is what lets
+    module C's Associator framework be calibrated/tested against the
+    simulator without a separate adapter."""
+    vessels = _synthetic_vessels(n=5)
+    result = generate_scenario(vessels, ACQUISITION_TIME, PRESETS["sparse_easy"])
+
+    for column in ("pos_uncertainty_m", "acquisition_time", "est_length_m"):
+        assert column in result.detections.columns
+
+    observations = sar_observations_from_detections(result.detections)
+    assert len(observations) == len(result.detections)
+    assert all(o.sigma_m == PRESETS["sparse_easy"].sar_sigma_m for o in observations)
+    assert all(o.time is not None for o in observations)
