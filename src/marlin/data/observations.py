@@ -170,6 +170,48 @@ class AisObservation(BaseModel):
         return projector.to_local_xy(self.lon, self.lat)
 
 
+def ais_observations_nearest_point(
+    tracks: dict[str, pd.DataFrame],
+    query_time: pd.Timestamp,
+) -> list[AisObservation]:
+    """One `AisObservation` per track, using the track's nearest-in-time
+    *real* message as-is - no interpolation, no extrapolation, no motion
+    model. This is what `FixedRadiusAssociator` (module C's Method 1, the
+    "no motion model" baseline) is meant to be fed; contrast with
+    `ais_observations_from_tracks` above, which motion-compensates via
+    `interpolate_position` for Methods 2/3.
+
+    `sigma_m` is always 0.0 here: this method does not model position
+    uncertainty at all - the growth of true position error with time since
+    the last real fix is exactly what Methods 2/3 correct for by not using
+    this converter. `interp_method` is always `EXACT` for the same reason:
+    the position returned *is* a real message's position, never a derived
+    one. `gap_s` is the real `|dt|` to that message - this is what
+    `FixedRadiusConfig.max_time_offset_s` gates on."""
+    observations = []
+    for track_id, track in tracks.items():
+        if track.empty:
+            continue
+        nearest_idx = (track["timestamp"] - query_time).abs().idxmin()
+        row = track.loc[nearest_idx]
+        gap_s = abs((row["timestamp"] - query_time).total_seconds())
+
+        observations.append(
+            AisObservation(
+                track_id=track_id,
+                time=row["timestamp"],
+                lon=row["lon"],
+                lat=row["lat"],
+                sigma_m=0.0,
+                cog_deg=row.get("cog_deg"),
+                sog_knots=row.get("sog_knots"),
+                interp_method=InterpolationMethod.EXACT,
+                gap_s=gap_s,
+            )
+        )
+    return observations
+
+
 def sar_observations_from_detections(
     detections: pd.DataFrame,
     *,

@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
+from marlin.ais.schemas import InterpolationMethod
 from marlin.ais.synthetic import generate_synthetic_track
 from marlin.data.observations import (
     AisObservation,
@@ -11,6 +12,7 @@ from marlin.data.observations import (
     SarObservation,
     VesselClass,
     ais_observations_from_tracks,
+    ais_observations_nearest_point,
     class_compatibility,
     classify_length,
     sar_observations_from_detections,
@@ -97,6 +99,36 @@ def test_ais_observations_from_tracks_aligns_to_query_time():
 
 def test_ais_observations_from_tracks_skips_empty_tracks():
     observations = ais_observations_from_tracks(
+        {"empty": pd.DataFrame(columns=["mmsi", "timestamp", "lat", "lon"])},
+        pd.Timestamp(datetime(2024, 1, 1)),
+    )
+    assert observations == []
+
+
+def test_ais_observations_nearest_point_uses_real_fix_not_interpolated():
+    track = generate_synthetic_track(
+        "999", datetime(2024, 1, 1, 0, 0, 0), n_points=10, interval_s=60.0
+    )
+    query_time = pd.Timestamp(datetime(2024, 1, 1, 0, 2, 30))
+
+    observations = ais_observations_nearest_point({"999": track}, query_time)
+
+    assert len(observations) == 1
+    obs = observations[0]
+    assert obs.track_id == "999"
+    assert obs.interp_method == InterpolationMethod.EXACT
+    assert obs.sigma_m == 0.0
+    assert obs.gap_s == pytest.approx(30.0)
+    # the nearest real message is exactly at an on-grid timestamp, never the
+    # interpolated midpoint lon/lat a motion-compensated converter would give
+    nearest_row = track.loc[(track["timestamp"] - query_time).abs().idxmin()]
+    assert obs.lon == pytest.approx(nearest_row["lon"])
+    assert obs.lat == pytest.approx(nearest_row["lat"])
+    assert obs.time == nearest_row["timestamp"]
+
+
+def test_ais_observations_nearest_point_skips_empty_tracks():
+    observations = ais_observations_nearest_point(
         {"empty": pd.DataFrame(columns=["mmsi", "timestamp", "lat", "lon"])},
         pd.Timestamp(datetime(2024, 1, 1)),
     )
