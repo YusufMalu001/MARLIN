@@ -28,8 +28,6 @@ from marlin.data.observations import (
 )
 from marlin.eval.harness import ScenarioBundle
 from marlin.fusion.simulate import ScenarioResult, SimulationConfig, generate_scenario
-from marlin.pipeline.config import RunConfig
-from marlin.sar.detect import detect_scene
 from marlin.sar.schemas import SARDetection
 
 
@@ -66,22 +64,21 @@ def match_detections_to_ground_truth(
 
 
 def build_real_detection_bundle(
-    scene_id: str,
-    split: str,
+    real_detections: list[SARDetection],
     vessels: pd.DataFrame,
     acquisition_time: datetime,
     sim_config: SimulationConfig,
-    detector_config: RunConfig,
-    weights_path: str,
     match_gate_m: float = 1000.0,
 ) -> ScenarioBundle:
     """Simulated AIS + ground truth (for det_id<->mmsi linkage), but real
     SAR detections from the trained detector - matched back onto the
     simulated scenario's ground-truth positions so the existing
-    `marlin.eval.harness` metrics work unchanged."""
+    `marlin.eval.harness` metrics work unchanged. `real_detections` is
+    computed once per scene by the caller (via `marlin.sar.detect.
+    detect_scene`) and reused across seeds/presets here, since detector
+    inference is deterministic given fixed weights and doesn't need
+    repeating per AIS-randomness seed."""
     sim_result: ScenarioResult = generate_scenario(vessels, acquisition_time, sim_config)
-
-    real_detections = detect_scene(scene_id, split, detector_config, weights_path)
 
     gt_positions = sim_result.detections[["det_id", "lon", "lat"]].merge(
         sim_result.ground_truth[["det_id", "mmsi", "reason"]], on="det_id"
