@@ -323,6 +323,25 @@ Running log for MARLIN. Updated at the end of every task.
   simple `associate_detections` is still what the pipeline integration test
   exercises. Swapping in the three-method framework (and deciding which method the
   pipeline should default to) is future work, not done here.
+- **Negative result, reported honestly, not minimized**: the calibrated weights
+  put 98.6% of total weight on `w_time`, flooring `w_distance`/`w_velocity`/
+  `w_class` at `MIN_WEIGHT`. This is not the scaling bug it first looked like
+  (an earlier, unscaled fit genuinely did swamp `d` via `LogisticRegression`'s
+  L2 penalty - fixed by standardizing features before the fit and dividing the
+  coefficients back by their std, so the reported weights are correct for the
+  *raw* D/T/V/C values `combine_cost` uses). After that fix the result barely
+  changed: squared-Mahalanobis `d` legitimately gets a tiny raw-scale
+  coefficient because its own raw range (0 to ~160,000 over the 20km negative-
+  mining radius) is already four-to-five orders of magnitude larger than `t`'s
+  bounded `[0, 1]` range, so a small coefficient on `d` and a large one on `t`
+  can represent a comparable logit contribution. The practical effect at
+  inference is unclear without directly measuring it (within `max_gate_m`,
+  `d`'s typical in-gate magnitude could still dominate `w_distance * d` despite
+  the tiny weight) - this needs checking, not assumed either way. Worth fixing
+  properly before trusting this calibration: normalize `d` onto a bounded
+  scale comparable to `t`/`v`/`c` (e.g. its own saturating function) before the
+  weight fit, so `MIN_WEIGHT`-flooring and sum-to-1 normalization mean the same
+  thing for every term.
 
 ## Next
 
@@ -337,11 +356,14 @@ Running log for MARLIN. Updated at the end of every task.
   compare its output to `ground_truth.csv`. Natural to extend this to compare all
   three P6b methods against each other across presets, once the calibration run
   below has produced real `configs/weights.yaml` numbers to include.
-- **P6b remaining**: run `python scripts/calibrate_fusion_weights.py
-  configs/calibrate_fusion_weights.yaml` for real against the 5 train / 2
-  validation scenes, inspect the written `configs/weights.yaml`, and update this
-  file with the actual calibrated weights and validation F1/precision/recall - do
-  not report any calibration number before that real run exists.
+- **P6b calibration: done, real numbers.** `python
+  scripts/calibrate_fusion_weights.py configs/calibrate_fusion_weights.yaml` ran
+  for real against the 5 TRAIN / 2 VALIDATION scenes (67,440 labeled pairs, 2,612
+  positive), writing `configs/weights.yaml`:
+  `w_distance=0.0046, w_time=0.9863, w_velocity=0.0046, w_class=0.0046`,
+  `unmatched_cost_threshold=1.0`, validation `precision=0.533, recall=0.578,
+  f1=0.552`. **Simulation-based** (simulated AIS over real SAR ground truth, per
+  `marlin.fusion.simulate`'s caveat) — not real-world validated performance.
 - Define remaining shared schemas (`AISTrack`, `AnomalyRecord`) as pydantic/dataclass
   models — continues P4.
 - Start P8 (anomaly / review-priority scoring, module D) — it consumes

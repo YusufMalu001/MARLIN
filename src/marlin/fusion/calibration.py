@@ -139,7 +139,19 @@ def fit_weights(pairs: pd.DataFrame) -> dict[str, float]:
     This is a simple, textbook calibration method - not a constrained
     optimizer - and is documented as such; `v_avail`/`c_avail`'s own
     coefficients are nuisance terms that make the fit robust to the 0.0
-    imputation and are not part of the final weights."""
+    imputation and are not part of the final weights.
+
+    The raw features are on wildly different scales - squared Mahalanobis
+    distance `d` can run into the hundreds of thousands over a 20km
+    negative-mining radius, while `t`/`v`/`c` live in `[0, 1]` - so fitting
+    on the raw features directly lets `LogisticRegression`'s L2 penalty
+    swamp `d` down to near zero (confirmed: an unscaled fit against real
+    train scenes gave `d` the same floored weight as the unavailable `v`/`c`
+    terms, which is not a real finding about the data, just a scaling
+    artifact). Features are divided by their training-set std before
+    fitting, and the fitted coefficients divided back by that same std to
+    recover weights that apply correctly to the *raw* D/T/V/C values
+    `combine_cost` actually uses at inference time."""
     if pairs.empty or pairs["label"].nunique() < 2:
         raise ValueError(
             "not enough labeled pairs to fit weights (need both positive and negative examples)"
@@ -147,15 +159,17 @@ def fit_weights(pairs: pd.DataFrame) -> dict[str, float]:
 
     x = pairs[["d", "t", "v", "c", "v_avail", "c_avail"]].to_numpy()
     y = pairs["label"].to_numpy()
+    feature_std = x.std(axis=0)
+    feature_std[feature_std == 0] = 1.0  # a constant column (e.g. v never available)
     model = LogisticRegression(max_iter=1000)
-    model.fit(x, y)
+    model.fit(x / feature_std, y)
 
-    coefficients = model.coef_[0]
+    coefficients = model.coef_[0] / feature_std
     raw_weights = {
-        "w_distance": -coefficients[0],
-        "w_time": -coefficients[1],
-        "w_velocity": -coefficients[2],
-        "w_class": -coefficients[3],
+        "w_distance": float(-coefficients[0]),
+        "w_time": float(-coefficients[1]),
+        "w_velocity": float(-coefficients[2]),
+        "w_class": float(-coefficients[3]),
     }
     floored = {key: max(value, MIN_WEIGHT) for key, value in raw_weights.items()}
     total = sum(floored.values())
