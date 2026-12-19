@@ -14,6 +14,7 @@ from rasterio.crs import CRS
 from rasterio.transform import Affine
 from rasterio.windows import Window
 
+from marlin.data.scene_mapping import load_scene_acquisition_times
 from marlin.data.schemas import CHANNEL_FILES, PRIMARY_CHANNEL
 
 # xView3 scene IDs commonly embed an 8-digit acquisition date (YYYYMMDD), e.g.
@@ -46,7 +47,9 @@ class XView3Scene:
     available_channels: tuple[str, ...]
 
     @classmethod
-    def open(cls, scenes_root: Path, scene_id: str) -> XView3Scene:
+    def open(
+        cls, scenes_root: Path, scene_id: str, mapping_csv: Path | None = None
+    ) -> XView3Scene:
         scene_dir = Path(scenes_root) / scene_id
         primary_path = scene_dir / CHANNEL_FILES[PRIMARY_CHANNEL]
         if not primary_path.exists():
@@ -61,10 +64,14 @@ class XView3Scene:
         available = tuple(
             name for name, filename in CHANNEL_FILES.items() if (scene_dir / filename).exists()
         )
+        acquisition_dt = _parse_acquisition_dt(scene_id)
+        if mapping_csv is not None and Path(mapping_csv).exists():
+            real_times = load_scene_acquisition_times(Path(mapping_csv))
+            acquisition_dt = real_times.get(scene_id, acquisition_dt)
         return cls(
             scene_id=scene_id,
             root=scene_dir,
-            acquisition_dt=_parse_acquisition_dt(scene_id),
+            acquisition_dt=acquisition_dt,
             crs=crs,
             transform=transform,
             width=width,

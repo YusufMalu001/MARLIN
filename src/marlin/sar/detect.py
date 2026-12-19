@@ -55,7 +55,12 @@ def detect_scene(
 ) -> list[SARDetection]:
     p = config.params
     data_root = Path(p["data_root"]) / split
-    scene = XView3Scene.open(data_root, scene_id)
+    mapping_csv = (
+        Path(p["labels_root"]) / "ESA_xView3_sceneName_mapping.csv"
+        if "labels_root" in p
+        else None
+    )
+    scene = XView3Scene.open(data_root, scene_id, mapping_csv=mapping_csv)
     tiles = generate_tile_grid(
         scene.height, scene.width, tile_size=p["tile_size"], overlap=p["overlap"]
     )

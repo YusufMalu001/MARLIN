@@ -34,6 +34,36 @@ def test_acquisition_dt_none_when_unparseable(tmp_path: Path):
     assert scene.acquisition_dt is None
 
 
+def test_acquisition_dt_uses_mapping_csv_when_scene_id_unparseable(tmp_path: Path):
+    """Regression test: a real xView3 scene_id (opaque hex-like, no embedded
+    date) should get its real acquisition time from the official mapping
+    file, not fall back to None."""
+    scene_id = "72dba3e82f782f67t"
+    generate_synthetic_scene(tmp_path, scene_id, height=64, width=96, n_vessels=3, seed=0)
+    mapping_csv = tmp_path / "ESA_xView3_sceneName_mapping.csv"
+    mapping_csv.write_text(
+        "ESA_SCENENAME,DATA_PARTITION,XVIEW3_SCENENAME\n"
+        "S1A_IW_GRDH_1SDV_20200718T171839_20200718T171908_033512_03E221_2CD4,"
+        f"train,{scene_id}\n"
+    )
+
+    scene = XView3Scene.open(tmp_path, scene_id, mapping_csv=mapping_csv)
+
+    assert scene.acquisition_dt is not None
+    assert scene.acquisition_dt.isoformat() == "2020-07-18T17:18:39+00:00"
+
+
+def test_acquisition_dt_falls_back_when_scene_id_not_in_mapping(tmp_path: Path):
+    scene_id = "unknown_scene_id"
+    generate_synthetic_scene(tmp_path, scene_id, height=64, width=96, n_vessels=3, seed=0)
+    mapping_csv = tmp_path / "ESA_xView3_sceneName_mapping.csv"
+    mapping_csv.write_text("ESA_SCENENAME,DATA_PARTITION,XVIEW3_SCENENAME\n")
+
+    scene = XView3Scene.open(tmp_path, scene_id, mapping_csv=mapping_csv)
+
+    assert scene.acquisition_dt is None
+
+
 def test_read_window_returns_correct_shape(tmp_path: Path):
     scene = _make_scene(tmp_path)
     window = scene.read_window("VV", row_off=4, col_off=8, height=10, width=20)
