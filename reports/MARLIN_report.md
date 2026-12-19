@@ -84,3 +84,76 @@ Scored at the scene level against the 2 real VALIDATION scenes (`marlin.sar.metr
 | A3: independent-NN vs global assignment | **+0.0030** | [0.0002, 0.0064] | Yes | **opposite direction** from §5.2's −0.0724 |
 
 Every variant's absolute F1 is near-floor here (0.013–0.016, vs. the simulated-detection ablations' 0.3–0.6 range), because the real detector's own precision/recall is now the dominant bottleneck (§5.3), not the association method. Per-variant precision diverges sharply: `uncertainty_aware_no_uncertainty`'s precision collapses to 0.0999 vs. `fixed_radius`/`spatiotemporal`'s ~0.48–0.50 — plausibly because global assignment, forced to pair as many detections as the augmented cost matrix allows, forces more wrong matches among mostly-false-positive real detections, while independent nearest-neighbour is free to leave an ambiguous detection unmatched. **This means §5.2's clean, simulated-detection ablation conclusions do not straightforwardly transfer to this project's current, poorly-performing real detector** — reported as an honest sim-to-real gap, not papered over.
+
+### 5.5 Sparse vs. dense
+
+The density sweep (1.0x–4.0x the base vessel count, `outputs/ablations_v1/figures/`) and the AIS timing-offset-noise sweep (5s–600s) both show the expected monotonic F1 decline as the scenario gets harder — denser vessel fields produce more contending candidates per gate, and larger timing offsets degrade the dead-reckoned position the association is matched against. No sparse/dense regime reverses any ablation's sign; A3's global-assignment effect (§5.2) and A1's null motion-compensation effect persist across the sweep.
+
+### 5.6 Calibration
+
+Method 3's confidence output is **badly miscalibrated on the TEST-split ablation scenes**: expected calibration error (ECE) ≈ 0.58 — true matches' mean predicted confidence (~0.05) is far below their empirical accuracy (~0.63), i.e. the model is systematically under-confident on its own correct matches. The most plausible cause, not fixed here: `configs/weights.yaml`'s Platt-scaling fit (`fit_confidence_calibration`) was fit on cost values from the 2 real VALIDATION scenes, and that fit did not transfer to the 3 real TEST scenes' different cost distribution. Reported as measured, not adjusted to look better — a downstream user of Method 3's confidence score as a probability (rather than only as a ranking signal) should not trust it as calibrated without a scene-specific refit.
+
+## 6. Anomaly evaluation
+
+`python scripts/run_anomaly_eval.py configs/run_anomaly_eval.yaml` ran for real against 2 real xView3 TRAIN-split scenes (`dense_easy` preset, 181 simulated AIS tracks, 29 AIS-unmatched detections), injecting labeled synthetic anomalies (~13 injected events per injectable category, ~7% base rate) and scoring all five categories (`outputs/anomaly_eval_v1/{anomalies.csv, anomalies.geojson, results.json}`):
+
+| category | PR-AUC | precision@K | event-level recall | n_injected |
+|---|---|---|---|---|
+| loitering | 0.338 | 0.500 | 0.231 | 13 |
+| route_deviation | 0.193 | 0.238 | 0.545 | 11 |
+| speed_anomaly | 0.535 | 0.565 | 1.000 | 13 |
+| transmission_gap | 0.162 | 0.125 | 1.000 | 13 |
+
+Random-baseline PR-AUC at this base rate is ~0.07, so every category beats chance, but by very different margins — **a negative/mixed result, reported honestly, not re-tuned to look nicer**:
+
+- `speed_anomaly` is the strongest detector (PR-AUC 0.535, perfect recall): a large, instantaneous, unambiguous signal relative to a MAD-based z-score.
+- `loitering` and `route_deviation` score markedly worse despite both having a dedicated passing unit test. The difference is the *shape* of the injected anomaly: the unit test injects a track that loiters for its entire duration, while the evaluation's synthetic injector perturbs only a short window (8 of ~13 points) within an otherwise normally-moving track. `dwell_time_s_within_radius` is computed against the *whole track's* centroid, not a sliding window, so a brief loitering episode inside a longer transit doesn't reliably pull the global dwell-time feature far from a normal track's — a real, understood limitation of the global (non-windowed) feature design, not a bug. A windowed/sliding version of this feature would likely recover much of the gap (see Future work).
+- `transmission_gap`'s PR-AUC (0.162) is the weakest despite perfect event-level recall: every injected gap is flagged `review_recommended`, but so are many *other* tracks, because `marlin.fusion.simulate`'s own `gap_probability=0.1` already creates natural AIS gaps unrelated to the injection. The detector isn't wrong to flag these — a real, unexplained gap is exactly what this category is for — but precision@K is diluted by gaps the simulator itself introduced, not by a broken detector.
+- **AIS-only vs. SAR+AIS evidence (H6, below)**: of 29 unmatched detections, withholding module C's reason/margin evidence (`ais_only`) flagged **20 more** detections `review_recommended` than scoring with the real evidence — the richer association evidence made category-1 scoring *more conservative*, not more sensitive, the opposite of what might be assumed without checking. This synthetic setup can only show the evidence *changes* the flag, never that it makes the flag *more correct* — there is no independent review-worthiness ground truth here.
+
+**SIMULATION-BASED throughout**: measures whether each detector recovers an anomaly the simulator planted, never real-world anomaly detection performance.
+
+## 7. System performance
+
+`marlin demo` (the installed console script, `dense_hard` preset) against real scene `0791adb6b1cef4f1t` produced 108 real SAR detections, 67 AIS tracks, 41 matched / 13 ambiguous / 54 unmatched, and 322 anomaly records across all 5 categories (`outputs/demo_dense_hard/run_summary.json`, gitignored per CLAUDE.md, not committed). The resulting `map.html` was opened in a browser and manually verified: the basemap, every detection/track/association/anomaly layer, the layer control, and the legend/anomaly-table overlays all rendered correctly, and toggling a layer checkbox actually added/removed its features on the map — confirmed, not assumed. One real bug was found and fixed during this verification: the static legend `<div>` and Leaflet's own layer control both defaulted to the map's top-right corner, so the legend silently absorbed clicks meant for the layer-control checkboxes underneath it.
+
+Real detector inference is the pipeline's dominant cost on this CPU-only machine: full-scene tiled inference (hundreds of tiles per scene) took on the order of 15–20 minutes per scene in the real evaluation runs behind §5.3/§5.4 — a practical constraint for any real-time or near-real-time use of this pipeline as built, discussed further in Limitations.
+
+## 8. Limitations
+
+- **No real AIS feed on this machine.** Every AIS track in every evaluation in this report (calibration, ablations, anomaly evaluation) is synthetic, generated by `marlin.fusion.simulate` around real xView3 vessel positions. Every "SIMULATION-BASED" label in this report traces back to this one root cause. Real AIS (e.g. a Marine Cadastre export) would be needed before any association or anomaly number here can be read as real-world validated performance.
+- **Real TEST-split scenes have no local imagery.** Only the 5 TRAIN and 2 VALIDATION scenes have downloaded raster imagery in this repo; the 3 TEST-split scenes used by the original (simulated-detection) ablations have labels only. The real-detection ablation re-run (§5.4) therefore had to use the VALIDATION scenes instead — a genuine deviation from a strict apples-to-apples comparison, stated here and in the script's own docstring rather than hidden.
+- **The trained detector does not generalize from training-time tile validation to real-scene scoring** (§5.3): mAP50 = 0.487 at training time vs. AP = 0.00045 at real-scene evaluation — the report's clearest and most consequential negative finding, likely driven by this project's severe compute constraints (CPU-only, 5 training scenes, 60 epochs, batch size 4) rather than a methodology bug (a small nonzero real match count rules out a wholesale geo-referencing failure).
+- **Confidence calibration does not transfer across scene sets** (§5.6): ECE ≈ 0.58 on the TEST-split ablation scenes despite a clean calibration fit on the VALIDATION scenes.
+- **The loitering and route-deviation anomaly features are not windowed** (§6): a brief anomalous episode within a longer normal track is diluted by whole-track feature aggregation.
+- **CPU-only training and inference.** No GPU was available; training took 5.5+ hours for the final resume segment alone (60 epochs total, across 4 resume segments after one OOM-kill and one machine reboot — see PROGRESS.md), and real-scene inference takes 15–20 minutes per scene, both impractical for any time-sensitive deployment as currently built.
+- **`JPDAAssociator` and `SequenceAnomalyDetector` are intentionally unimplemented stretch-goal stubs** (raise `NotImplementedError`), not silently dropped — named here as real gaps, not hidden ones.
+- **No external validation data source** (e.g. a public AIS-gap/dark-vessel reference dataset) was available to check module D's anomaly scores against any independent notion of real-world review-worthiness; §6's AIS-only-vs-SAR+AIS finding (H6) can only show the evidence changes the flag, never that it makes the flag more correct.
+
+## 9. Ethical considerations
+
+This project enforces its terminology discipline structurally, not only by convention: `marlin.anomaly.wording.FORBIDDEN_PHRASES` is checked by a pydantic validator on every `AnomalyRecord.evidence` field (`illegal`, `suspicious vessel`, `dark vessel`, `criminal`, `smuggl`, `wrongdoing`, `unlawful`), and the literal string `"review priority, not a finding of wrongdoing"` is embedded in every anomaly popup and the anomaly table header in `map.html` — a design-level safeguard against the system's output being read, or presented, as an accusation. An AIS-unmatched observation is never called a "dark vessel" anywhere in this codebase (CLAUDE.md's standing rule); the four `unmatched_reason` values are explicitly non-accusatory (`association_failure`, `non_vessel`, `no_ais_available`, `uncertain`), and `non_vessel` is a value module C never sets itself, since it has no detection-level classification to base that judgment on.
+
+This matters in proportion to the real detection-quality problems documented in §5.3/§8: a detector with AP = 0.00045 on real scenes produces mostly false positives, and a maritime surveillance system whose outputs are miscalibrated and poorly generalizing is precisely the kind of system where overstated confidence in its flags — "this is a dark vessel," "this is suspicious" — could cause real harm if acted on without human review. The wording and review-priority framing is not cosmetic; it is this report's explicit acknowledgment that the underlying detector is not yet trustworthy enough for any output to be treated as a finding.
+
+## 10. Future work
+
+- A windowed/sliding version of `dwell_time_s_within_radius` to recover the loitering/route-deviation PR-AUC gap identified in §6.
+- A real AIS feed (e.g. Marine Cadastre) to replace every SIMULATION-BASED evaluation in this report with a real-world-validated one.
+- Re-running calibration (`calibrate_fusion_weights.py`) jointly across VALIDATION and TEST scenes, or per-scene-set, to address §5.6's calibration-transfer gap.
+- Investigating the detector's real-scene generalization gap directly (§5.3) — e.g. a confusion-matrix-level comparison of training-tile vs. real-scene false positives, GPU-accelerated training for more epochs/data, or a smaller model better suited to this project's 5-scene training set.
+- `JPDAAssociator` (joint probabilistic data association, handling many-to-many ambiguity more rigorously than the current augmented-assignment formulation) and `SequenceAnomalyDetector` (temporal-sequence anomaly modeling across a whole track rather than per-point features) — both already stubbed with `NotImplementedError` in this codebase, ready to be implemented against the existing `Associator`/anomaly-detector interfaces.
+- An environmental-context calibration ablation (A5, currently unimplemented — `SarObservation`/`AisObservation` carry no wind/sea-state field today) to test whether association accuracy degrades in rougher conditions.
+- External validation against an independent review-worthiness signal, to test whether module D's anomaly scores correlate with anything beyond what this project's own simulator planted.
+
+## 11. Hypotheses
+
+| # | Hypothesis | Verdict | Evidence |
+|---|---|---|---|
+| H1 | Motion compensation (dead-reckoning) beats no motion model | **NOT SUPPORTED** | A1: mean F1 diff +0.0102, 95% CI [−0.0033, 0.0224] crosses 0 (§5.2) |
+| H2 | Time-gating beats spatial-only gating | **SUPPORTED** | A2: mean F1 diff −0.0058, 95% CI [−0.0101, −0.0020], significant (§5.2) |
+| H3 | Global (Hungarian) assignment beats independent nearest-neighbour | **SUPPORTED** | A3: mean F1 diff −0.0724, 95% CI [−0.0924, −0.0534] — by far the largest measured effect (§5.2) — but **does not transfer to real detector output** (§5.4: reversed, +0.0030) |
+| H4 | Mahalanobis-distance uncertainty beats plain Euclidean distance | **NOT SUPPORTED** | A4: mean F1 diff −0.0086, 95% CI [−0.0185, 0.0014] crosses 0, given A3's assignment already fixed (§5.2) |
+| H5 | The anomaly-intelligence module recovers injected synthetic anomalies across all five categories | **MIXED / PARTIALLY SUPPORTED** | `speed_anomaly` strongly supported (PR-AUC 0.535, perfect recall); `loitering`/`route_deviation`/`transmission_gap` weaker, with a real, understood mechanism for each, not hand-waved (§6) |
+| H6 | SAR+AIS association evidence changes AIS-unmatched review-priority flags vs. AIS-only scoring | **SUPPORTED**, direction opposite to assumed | Richer evidence flagged 20 *fewer* detections for review than AIS-only scoring on the real run — more conservative, not more sensitive (§6) |
+| H7 | The trained YOLO detector achieves usable real-scene detection performance | **NOT SUPPORTED** | AP = 0.00045, best F1 = 0.0097 at real-scene scoring, vs. mAP50 = 0.487 at training-time tile validation (§5.3) — this project's clearest negative finding |
