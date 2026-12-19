@@ -1,0 +1,33 @@
+run_id: ablations_v1
+seed: 13
+description: >-
+  Prompt 7 evaluation: all three association methods scored on real xView3
+  TEST-split scenes (data/public.csv - confirmed never touched by P6b's
+  calibration, which only read train.csv/validation.csv), over all 5
+  simulator presets and 5 seeds each. SIMULATION-BASED: simulated AIS over
+  real SAR ground-truth vessel positions, per marlin.fusion.simulate's own
+  caveat - never real-world validated association performance. Computes
+  ablations A1-A4 with a paired bootstrap significance check, plus
+  F1-vs-density and F1-vs-time-offset sweeps using the calibrated
+  UncertaintyAwareAssociator.
+params:
+  labels_root: data
+  # The xView3 held-out TEST split (never used by calibrate_fusion_weights.py).
+  # Chosen for a moderate real vessel count so dense_hard's 3x multiplier
+  # stays tractable on this machine (4 cores, shared with a background
+  # training run) - a resource-bounded choice, not a cherry-picked one:
+  # every method faces the same scenes.
+  test_scenes:
+    - 8e8df9a7440c1243p
+    - 6ce1fd3a685dfb98p
+    - e0014d3f663cb473p
+  presets:
+    - sparse_easy
+    - sparse_hard
+    - dense_easy
+    - dense_hard
+    - time_offset_stress
+  n_seeds: 5
+  weights_path: configs/weights.yaml
+  density_sweep_values: [1.0, 1.5, 2.0, 2.5, 3.0, 4.0]
+  time_offset_sweep_values_s: [5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0]
