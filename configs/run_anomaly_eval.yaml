@@ -1,0 +1,23 @@
+run_id: anomaly_eval_v1
+seed: 21
+description: >-
+  Prompt 8 evaluation: all five marlin.anomaly categories scored on
+  simulated scenarios built over real xView3 TRAIN-split vessel positions
+  (data/train.csv) - this evaluates the anomaly detectors themselves, not
+  association, so reusing TRAIN scenes here does not touch CLAUDE.md's
+  "never tune on test" rule (unlike scripts/run_ablations.py, which is
+  careful to use only TEST-split scenes for association). Injects labeled
+  synthetic anomalies (loiter, deviate, speed_spike, gap) into the
+  simulated AIS tracks and reports PR-AUC/precision@K/event-level recall
+  per category - SIMULATION-BASED: measures whether each detector recovers
+  what the simulator planted, never real-world anomaly detection
+  performance. Also runs the AIS-only vs SAR+AIS comparison for category 1
+  (hypothesis 4).
+params:
+  labels_root: data
+  train_scenes:
+    - 0791adb6b1cef4f1t
+    - 1a8fb9a0310267c2t
+  preset: dense_easy
+  injection_fraction: 0.3
+  injection_seed: 7
