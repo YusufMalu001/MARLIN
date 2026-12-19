@@ -117,6 +117,20 @@ Every variant's F1 is near-floor on real detections (0.013–0.016) — detectio
 
 No real AIS feed shipped with the original xView3 tiny-set. This project's own 7 downloaded real scenes were matched against their real acquisition dates via `data/ESA_xView3_sceneName_mapping.csv`, then real historical AIS for one scene (`72dba3e82f782f67t`, North Sea, 2020-07-18) was obtained for free from [Kystverket's Historic AIS portal](https://hais.kystverket.no/) — 1.2M+ real AIS messages, 349 real vessels, covering the scene's exact bounding box and acquisition date. `marlin run`'s real-AIS happy path (previously only error-tested, since no real AIS file existed) now runs end-to-end against this real data.
 
+**Real end-to-end result** (`outputs/real_ais_run_v1/`, real trained detector, real AIS windowed to ±1h around the scene's real acquisition instant — 110K messages, 241 of the 349 real vessels; the full day's AIS pooled into one DBSCAN clustering call inside anomaly scoring was impractically slow on this machine, so the window is a well-justified scope choice, not only a performance shortcut, for associating against one single-instant SAR snapshot):
+
+| | value |
+|---|---|
+| real SAR detections | 42 (all low-confidence, score 0.25–0.51) |
+| real AIS tracks | 241 |
+| matched / ambiguous / unmatched | 1 / 0 / 41 |
+| unmatched reasons | `association_failure`=19, `non_vessel`=11, `no_ais_available`=10, `uncertain`=1 |
+| anomaly means (review-priority) | `transmission_gap` 0.89, `speed_anomaly` 0.59, `loitering` 0.37, `route_deviation` 0.01 |
+
+<img src="docs/assets/real_ais_run_map.jpg" width="700" alt="Real-AIS pipeline run map over the North Sea, showing real vessel tracks and SAR detections near Stavanger, Norway">
+
+**Honest reading**: a near-zero match rate on real data is consistent with, not independent evidence against, the detector's already-documented real-scene generalization gap above (AP=0.00045) — most of these 42 real detections are themselves plausible false positives, not missed real vessels. This is the project's first real, non-simulated AIS data point, not a large-sample validation of the association engine; the simulated-AIS calibration above remains the project's only statistically powered association benchmark.
+
 ## Screenshots — the interactive map (`marlin.viz`)
 
 Real output of `marlin demo --preset dense_hard`, opened in a browser:
@@ -214,10 +228,11 @@ Every number in [reports/MARLIN_report.md](reports/MARLIN_report.md) traces to a
    ```bash
    .venv/bin/marlin demo --out outputs/demo_dense_hard
    ```
-9. **End-to-end pipeline, real scene + real AIS** (needs step 2's weights and a real AIS CSV — e.g. from [Kystverket's HAIS portal](https://hais.kystverket.no/) for a scene/date/area matching one of your downloaded scenes, found via `data/ESA_xView3_sceneName_mapping.csv`):
+9. **End-to-end pipeline, real scene + real AIS** (needs step 2's weights and a real AIS CSV — e.g. from [Kystverket's HAIS portal](https://hais.kystverket.no/) for a scene/date/area matching one of your downloaded scenes, found via `data/ESA_xView3_sceneName_mapping.csv`; for a single-instant SAR scene, window the AIS data to a few hours around the scene's real acquisition time first — the full-day file is real but makes anomaly scoring's pooled DBSCAN step impractically slow):
    ```bash
    .venv/bin/marlin run --scene <scene_id> --split <train|validation> \
-     --ais <path to real AIS CSV> --config configs/detector_yolo.yaml \
+     --ais <path to a real AIS CSV, windowed around the scene's acquisition time> \
+     --config configs/detector_yolo.yaml \
      --weights <path to best.pt> --out outputs/real_ais_run_v1
    ```
 
