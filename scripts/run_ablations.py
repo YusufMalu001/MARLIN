@@ -187,10 +187,13 @@ def write_markdown_summary(
         )
 
     lines.append("\n## Per-variant mean metrics (pooled over all scenes/presets/seeds)\n")
-    summary = grid_df.groupby("variant")[
-        ["precision", "recall", "f1", "assignment_accuracy", "many_to_one_violations"]
-    ].mean()
-    lines.append(summary.to_markdown())
+    summary_cols = ["precision", "recall", "f1", "assignment_accuracy", "many_to_one_violations"]
+    summary = grid_df.groupby("variant")[summary_cols].mean().reset_index()
+    lines.append("| variant | " + " | ".join(summary_cols) + " |")
+    lines.append("|---|" + "---|" * len(summary_cols))
+    for _, row in summary.iterrows():
+        values = " | ".join(f"{row[col]:.4f}" for col in summary_cols)
+        lines.append(f"| {row['variant']} | {values} |")
 
     (out_dir / "summary.md").write_text("\n".join(lines) + "\n")
 
