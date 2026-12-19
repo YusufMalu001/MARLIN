@@ -66,66 +66,142 @@ from marlin.fusion.schemas import (
 
 
 def _mahalanobis_sq(delta: np.ndarray, cov_combined: np.ndarray) -> float:
-    """Squared Mahalanobis distance for a 2-vector `delta` under a 2x2
-    covariance - a real matrix inverse, not an isotropic shortcut, even
+    """Squared Mahalanobis distance for a single 2-vector `delta` under a
+    2x2 covariance - a real matrix inverse, not an isotropic shortcut, even
     though every covariance this project builds today happens to be
-    isotropic (see module docstring)."""
+    isotropic (see module docstring). A reference/single-pair
+    implementation - `pairwise_terms` below is the vectorized equivalent
+    `associate()` actually uses, exploiting the fact that for an isotropic
+    covariance `diag(s, s)`, Mahalanobis^2 reduces exactly to
+    `squared_euclidean_distance / s` (not an approximation)."""
     inv = np.linalg.inv(cov_combined)
     return float(delta @ inv @ delta)
 
 
-def _term_time(ais: AisObservation, config: UncertaintyAwareConfig) -> float:
-    gap_s = abs(ais.gap_s or 0.0)
-    return 1.0 - math.exp(-gap_s / config.time_saturation_s)
+# Integer codes for VesselClass, for vectorized array indexing below.
+_VESSEL_CLASS_CODES: dict[VesselClass, int] = {
+    VesselClass.SMALL: 0,
+    VesselClass.MEDIUM: 1,
+    VesselClass.LARGE: 2,
+    VesselClass.UNKNOWN: 3,
+}
+_VESSEL_CLASSES_BY_CODE = (
+    VesselClass.SMALL,
+    VesselClass.MEDIUM,
+    VesselClass.LARGE,
+    VesselClass.UNKNOWN,
+)
 
 
-def _term_velocity(sar: SarObservation, ais: AisObservation) -> float | None:
-    if sar.heading_est is None or ais.cog_deg is None:
-        return None
-    diff = abs((sar.heading_est - ais.cog_deg + 180.0) % 360.0 - 180.0)
-    return diff / 180.0
+def _class_compatibility_table() -> np.ndarray:
+    """4x4 table of `class_compatibility()` over every `VesselClass` pair,
+    computed once - `class_compatibility` itself stays the single source
+    of truth; this just makes it array-indexable for `pairwise_terms`.
+    `NaN` marks a pair `class_compatibility` returns `None` for (missing
+    info on either side)."""
+    table = np.full((4, 4), np.nan)
+    for i, a in enumerate(_VESSEL_CLASSES_BY_CODE):
+        for j, b in enumerate(_VESSEL_CLASSES_BY_CODE):
+            compatibility = class_compatibility(a, b)
+            if compatibility is not None:
+                table[i, j] = compatibility
+    return table
 
 
-def _term_class(sar: SarObservation, ais: AisObservation) -> float | None:
-    sar_class = classify_length(sar.est_length_m)
-    if sar_class is VesselClass.UNKNOWN and ais.vessel_class is VesselClass.UNKNOWN:
-        return None
-    compatibility = class_compatibility(sar_class, ais.vessel_class)
-    if compatibility is None:
-        return None
-    return 1.0 - compatibility
+_CLASS_COMPATIBILITY_TABLE = _class_compatibility_table()
 
 
-def _pair_cost(
-    sar: SarObservation,
-    ais: AisObservation,
-    delta_xy: tuple[float, float],
+def pairwise_terms(
+    sar_obs: list[SarObservation],
+    ais_obs: list[AisObservation],
+    sar_xy: list[tuple[float, float]],
+    ais_xy: list[tuple[float, float]],
     config: UncertaintyAwareConfig,
-) -> float:
-    if config.use_uncertainty:
-        sigma_combined_sq = sar.sigma_m**2 + ais.sigma_m**2
-        cov = np.array([[sigma_combined_sq, 0.0], [0.0, sigma_combined_sq]])
-        distance_term = _mahalanobis_sq(np.array(delta_xy), cov)
-    else:
-        distance_term = math.hypot(*delta_xy) / config.fixed_distance_scale_m
+) -> dict[str, np.ndarray]:
+    """Every raw cost term (`D`, `T`, `V`, `C`, plus `V`/`C` availability)
+    for *every* (detection, candidate) pair at once, as `(n_det, n_track)`
+    arrays - the vectorized form of what used to be a per-pair Python loop
+    calling `_mahalanobis_sq` (with its own `np.linalg.inv` call) once per
+    pair. That was measured to take minutes against real xView3 scenes
+    under the simulator's density multiplier (up to several hundred
+    vessels) - the same class of O(n^2)-pure-Python performance bug fixed
+    earlier in `marlin.fusion.simulate.median_nn_distance_m` (see
+    PROGRESS.md). Also returns `distance_m`, the plain physical distance,
+    for gating and unmatched-reason evidence."""
+    n_det, n_track = len(sar_obs), len(ais_obs)
+    shape = (n_det, n_track)
+    if n_det == 0 or n_track == 0:
+        return {
+            "distance_m": np.zeros(shape),
+            "D": np.zeros(shape),
+            "T": np.zeros(shape),
+            "V": np.zeros(shape),
+            "C": np.zeros(shape),
+            "v_avail": np.zeros(shape, dtype=bool),
+            "c_avail": np.zeros(shape, dtype=bool),
+        }
 
-    terms_and_weights = [
-        (distance_term, config.w_distance),
-        (_term_time(ais, config), config.w_time),
-    ]
+    sar_xy_arr = np.array(sar_xy)
+    ais_xy_arr = np.array(ais_xy)
+    delta = sar_xy_arr[:, None, :] - ais_xy_arr[None, :, :]
+    squared_dist = (delta**2).sum(axis=2)
+    distance_m = np.sqrt(squared_dist)
 
-    velocity_term = _term_velocity(sar, ais)
-    if velocity_term is not None:
-        terms_and_weights.append((velocity_term, config.w_velocity))
+    sar_sigma_sq = np.array([o.sigma_m for o in sar_obs])[:, None] ** 2
+    ais_sigma_sq = np.array([o.sigma_m for o in ais_obs])[None, :] ** 2
+    sigma_combined_sq = sar_sigma_sq + ais_sigma_sq
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mahalanobis_sq = np.where(sigma_combined_sq > 0, squared_dist / sigma_combined_sq, np.inf)
 
-    class_term = _term_class(sar, ais)
-    if class_term is not None:
-        terms_and_weights.append((class_term, config.w_class))
+    d = mahalanobis_sq if config.use_uncertainty else distance_m / config.fixed_distance_scale_m
 
-    total_weight = sum(w for _, w in terms_and_weights)
-    if total_weight <= 0:
-        return 0.0
-    return sum(t * w for t, w in terms_and_weights) / total_weight
+    gap_s = np.array([abs(o.gap_s or 0.0) for o in ais_obs])[None, :]
+    t = np.broadcast_to(1.0 - np.exp(-gap_s / config.time_saturation_s), shape)
+
+    heading = np.array(
+        [o.heading_est if o.heading_est is not None else np.nan for o in sar_obs]
+    )[:, None]
+    cog = np.array([o.cog_deg if o.cog_deg is not None else np.nan for o in ais_obs])[None, :]
+    v_avail = np.broadcast_to(~np.isnan(heading) & ~np.isnan(cog), shape)
+    with np.errstate(invalid="ignore"):
+        angle_diff = np.abs((heading - cog + 180.0) % 360.0 - 180.0)
+    v = np.where(v_avail, np.broadcast_to(angle_diff / 180.0, shape), 0.0)
+
+    sar_codes = np.array(
+        [_VESSEL_CLASS_CODES[classify_length(o.est_length_m)] for o in sar_obs]
+    )[:, None]
+    ais_codes = np.array([_VESSEL_CLASS_CODES[o.vessel_class] for o in ais_obs])[None, :]
+    compat = _CLASS_COMPATIBILITY_TABLE[sar_codes, ais_codes]
+    c_avail = ~np.isnan(compat)
+    c = np.where(c_avail, 1.0 - compat, 0.0)
+
+    return {
+        "distance_m": distance_m,
+        "D": d,
+        "T": t,
+        "V": v,
+        "C": c,
+        "v_avail": v_avail,
+        "c_avail": c_avail,
+    }
+
+
+def combine_cost(terms: dict[str, np.ndarray], config: UncertaintyAwareConfig) -> np.ndarray:
+    """Vectorized form of the per-pair weighted sum with renormalization
+    over available terms (D and T always available; V/C conditionally -
+    see module docstring)."""
+    v_avail, c_avail = terms["v_avail"], terms["c_avail"]
+
+    weighted_sum = terms["D"] * config.w_distance + terms["T"] * config.w_time
+    weighted_sum = weighted_sum + np.where(v_avail, terms["V"] * config.w_velocity, 0.0)
+    weighted_sum = weighted_sum + np.where(c_avail, terms["C"] * config.w_class, 0.0)
+
+    total_weight = np.full(terms["D"].shape, config.w_distance + config.w_time)
+    total_weight = total_weight + np.where(v_avail, config.w_velocity, 0.0)
+    total_weight = total_weight + np.where(c_avail, config.w_class, 0.0)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(total_weight > 0, weighted_sum / total_weight, 0.0)
 
 
 class UncertaintyAwareAssociator(Associator):
@@ -144,13 +220,10 @@ class UncertaintyAwareAssociator(Associator):
         distance_matrix = np.full((n_det, n_track), np.inf)
         if n_det and n_track:
             sar_xy, ais_xy, _ = project_observations(sar_obs, ais_obs)
-            for i in range(n_det):
-                for j in range(n_track):
-                    delta = (sar_xy[i][0] - ais_xy[j][0], sar_xy[i][1] - ais_xy[j][1])
-                    distance = math.hypot(*delta)
-                    distance_matrix[i, j] = distance
-                    if distance <= config.max_gate_m:
-                        cost_matrix[i, j] = _pair_cost(sar_obs[i], ais_obs[j], delta, config)
+            terms = pairwise_terms(sar_obs, ais_obs, sar_xy, ais_xy, config)
+            distance_matrix = terms["distance_m"]
+            in_gate = distance_matrix <= config.max_gate_m
+            cost_matrix = np.where(in_gate, combine_cost(terms, config), np.inf)
 
         matched_track_of_det = self._solve_assignment(cost_matrix, config)
 

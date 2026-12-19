@@ -18,7 +18,6 @@ before a `ScenarioObservations` reaches here).
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,11 +36,8 @@ from marlin.fusion.schemas import UncertaintyAwareConfig
 from marlin.fusion.simulate import ScenarioResult
 from marlin.fusion.uncertainty_aware_associator import (
     UncertaintyAwareAssociator,
-    _mahalanobis_sq,
-    _pair_cost,
-    _term_class,
-    _term_time,
-    _term_velocity,
+    combine_cost,
+    pairwise_terms,
 )
 
 # A floor so the logistic-regression fit can never zero out a term
@@ -88,26 +84,6 @@ def _ground_truth_match_map(ground_truth: pd.DataFrame) -> dict[str, str]:
     }
 
 
-def _raw_features(
-    sar: SarObservation,
-    ais: AisObservation,
-    delta_xy: tuple[float, float],
-    config: UncertaintyAwareConfig,
-) -> tuple[float, float, float, float, float, float]:
-    """`(D, T, V, C, v_available, c_available)` - the raw, unweighted terms
-    `UncertaintyAwareAssociator` combines, for the logistic regression's
-    feature matrix. `V`/`C` are imputed to 0.0 (neutral) when unavailable,
-    with an availability flag alongside so the fit can account for that
-    rather than being silently misled by the imputed value."""
-    sigma_combined_sq = sar.sigma_m**2 + ais.sigma_m**2
-    cov = np.array([[sigma_combined_sq, 0.0], [0.0, sigma_combined_sq]])
-    d = _mahalanobis_sq(np.array(delta_xy), cov)
-    t = _term_time(ais, config)
-    v = _term_velocity(sar, ais)
-    c = _term_class(sar, ais)
-    return d, t, (v or 0.0), (c or 0.0), float(v is not None), float(c is not None)
-
-
 def build_labeled_pairs(
     scenario: ScenarioObservations,
     config: UncertaintyAwareConfig,
@@ -118,36 +94,40 @@ def build_labeled_pairs(
     ground-truth match label. Pairs beyond the radius are dropped entirely
     (not labeled 0) - a generous but bounded negative sample, documented
     as a pragmatic simplification rather than exhaustive negative mining.
-    """
+
+    Uses `uncertainty_aware_associator.pairwise_terms` (vectorized) rather
+    than a per-pair Python loop - real xView3 scenes under the simulator's
+    density multiplier run to several hundred vessels, where a per-pair
+    loop (each doing its own `np.linalg.inv` call) was measured to take
+    minutes; see that module's docstring."""
     columns = ["d", "t", "v", "c", "v_avail", "c_avail", "label"]
     sar_obs, ais_obs = scenario.sar_obs, scenario.ais_obs
     if not sar_obs or not ais_obs:
         return pd.DataFrame(columns=columns)
 
     sar_xy, ais_xy, _ = project_observations(sar_obs, ais_obs)
-    gt_by_det = _ground_truth_match_map(scenario.ground_truth)
+    terms = pairwise_terms(sar_obs, ais_obs, sar_xy, ais_xy, config)
+    within = terms["distance_m"] <= negative_radius_m
 
-    rows = []
-    for i, sar in enumerate(sar_obs):
-        for j, ais in enumerate(ais_obs):
-            delta = (sar_xy[i][0] - ais_xy[j][0], sar_xy[i][1] - ais_xy[j][1])
-            distance = math.hypot(*delta)
-            if distance > negative_radius_m:
-                continue
-            d, t, v, c, v_avail, c_avail = _raw_features(sar, ais, delta, config)
-            label = 1.0 if gt_by_det.get(sar.det_id) == ais.track_id else 0.0
-            rows.append(
-                {
-                    "d": d,
-                    "t": t,
-                    "v": v,
-                    "c": c,
-                    "v_avail": v_avail,
-                    "c_avail": c_avail,
-                    "label": label,
-                }
-            )
-    return pd.DataFrame(rows, columns=columns)
+    gt_by_det = _ground_truth_match_map(scenario.ground_truth)
+    det_ids = np.array([o.det_id for o in sar_obs])
+    track_ids = np.array([o.track_id for o in ais_obs])
+    gt_track = np.array([gt_by_det.get(det_id) for det_id in det_ids], dtype=object)
+    label_matrix = (gt_track[:, None] == track_ids[None, :]).astype(float)
+
+    rows_i, cols_j = np.where(within)
+    return pd.DataFrame(
+        {
+            "d": terms["D"][rows_i, cols_j],
+            "t": terms["T"][rows_i, cols_j],
+            "v": terms["V"][rows_i, cols_j],
+            "c": terms["C"][rows_i, cols_j],
+            "v_avail": terms["v_avail"][rows_i, cols_j].astype(float),
+            "c_avail": terms["c_avail"][rows_i, cols_j].astype(float),
+            "label": label_matrix[rows_i, cols_j],
+        },
+        columns=columns,
+    )
 
 
 def fit_weights(pairs: pd.DataFrame) -> dict[str, float]:
@@ -239,29 +219,39 @@ def fit_confidence_calibration(
     called on the VALIDATION scenes. Returns `(intercept, slope)` for
     `UncertaintyAwareConfig.confidence_intercept`/`confidence_slope`; falls
     back to the config's current defaults if there isn't enough label
-    variety to fit (e.g. an all-positive or all-negative validation set)."""
-    costs: list[float] = []
-    labels: list[float] = []
+    variety to fit (e.g. an all-positive or all-negative validation set).
+
+    Uses the same vectorized `pairwise_terms`/`combine_cost` path as
+    `build_labeled_pairs` rather than a per-pair Python loop - see that
+    function's docstring for why."""
+    costs: list[np.ndarray] = []
+    labels: list[np.ndarray] = []
 
     for scenario in scenarios:
         sar_obs, ais_obs = scenario.sar_obs, scenario.ais_obs
         if not sar_obs or not ais_obs:
             continue
         sar_xy, ais_xy, _ = project_observations(sar_obs, ais_obs)
-        gt_by_det = _ground_truth_match_map(scenario.ground_truth)
-        for i, sar in enumerate(sar_obs):
-            for j, ais in enumerate(ais_obs):
-                delta = (sar_xy[i][0] - ais_xy[j][0], sar_xy[i][1] - ais_xy[j][1])
-                if math.hypot(*delta) > negative_radius_m:
-                    continue
-                costs.append(_pair_cost(sar, ais, delta, config))
-                labels.append(1.0 if gt_by_det.get(sar.det_id) == ais.track_id else 0.0)
+        terms = pairwise_terms(sar_obs, ais_obs, sar_xy, ais_xy, config)
+        within = terms["distance_m"] <= negative_radius_m
+        cost_matrix = combine_cost(terms, config)
 
-    if len(set(labels)) < 2:
+        gt_by_det = _ground_truth_match_map(scenario.ground_truth)
+        det_ids = np.array([o.det_id for o in sar_obs])
+        track_ids = np.array([o.track_id for o in ais_obs])
+        gt_track = np.array([gt_by_det.get(det_id) for det_id in det_ids], dtype=object)
+        label_matrix = (gt_track[:, None] == track_ids[None, :]).astype(float)
+
+        rows_i, cols_j = np.where(within)
+        costs.append(cost_matrix[rows_i, cols_j])
+        labels.append(label_matrix[rows_i, cols_j])
+
+    labels_flat = np.concatenate(labels) if labels else np.array([])
+    if len(set(labels_flat.tolist())) < 2:
         return config.confidence_intercept, config.confidence_slope
 
-    x = np.array(costs).reshape(-1, 1)
-    y = np.array(labels)
+    x = np.concatenate(costs).reshape(-1, 1)
+    y = labels_flat
     model = LogisticRegression(max_iter=1000)
     model.fit(x, y)
     return float(model.intercept_[0]), float(model.coef_[0][0])
