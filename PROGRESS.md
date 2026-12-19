@@ -133,8 +133,11 @@ Running log for MARLIN. Updated at the end of every task.
 - [x] **P9 — Map/Pipeline**: end-to-end pipeline orchestration (`marlin.pipeline`) and
       interactive map (`marlin.viz`) — `marlin run`/`marlin demo` CLI, real run
       verified, real `map.html` opened and layer-toggled in a browser. See Done below.
-- [ ] **P10 — Report**: real detector integration done (real numbers below);
-      `reports/MARLIN_report.md` and the reproducibility pass still to write.
+- [x] **P10 — Report**: real detector integration (real numbers below),
+      `reports/MARLIN_report.md` (11 sections, every number traced to a real
+      `outputs/`/`configs/` file, H1-H7 hypothesis verdicts), and the
+      reproducibility pass (`README.md`'s `## Reproduce`, `make reproduce`) —
+      all done. See Done below.
 
 ## Done
 
@@ -469,6 +472,22 @@ Running log for MARLIN. Updated at the end of every task.
       detector** - an important, honest sim-to-real gap finding for the
       report, not a contradiction to paper over.
 
+- **P10 Part 2/3 — Report and reproducibility pass, done.**
+  `reports/MARLIN_report.md` written: Abstract, Introduction, Related work,
+  Method (A-D), Experimental setup, Results (association/ablations incl.
+  the real-detection re-run/sparse-vs-dense/calibration), Anomaly
+  evaluation, System performance, Limitations, Ethical considerations,
+  Future work, and a Hypotheses section with one line per H1-H7 and its
+  verdict (H1 NOT SUPPORTED, H2 SUPPORTED, H3 SUPPORTED-in-simulation-but-
+  reversed-on-real-detections, H4 NOT SUPPORTED, H5 MIXED, H6 SUPPORTED-
+  opposite-direction-to-assumed, H7 NOT SUPPORTED). Every numeric claim
+  cites its source path under `outputs/`/`configs/` inline - none
+  estimated or guessed. `README.md`'s `## Reproduce` section and the
+  Makefile's `reproduce` target (added earlier this task) were re-checked
+  against the final report and still match (`make -n reproduce` dry run
+  confirmed correct). Final full-suite check for this task:
+  `pytest -q && ruff check .` -> 318 passed, all checks passed.
+
 ## Open issues / decisions
 
 - **Python version — resolved**: originally targeted 3.11, but only 3.14 was available
@@ -585,9 +604,8 @@ Running log for MARLIN. Updated at the end of every task.
 
 ## Next
 
-- **P10 remaining: write `reports/MARLIN_report.md`** from the real numbers now
-  available across P1-P10 Part 1 (README's `## Reproduce` and `make reproduce`
-  already done), then a final full `pytest -q`/`ruff check .` pass.
+- **P10: done** (see above) - `reports/MARLIN_report.md`, `make reproduce`, and
+  the final full test/lint pass are all complete.
 - Download a small real subset per `scripts/download_xview3_subset.md` and re-run
   `marlin.data`/`marlin.sar` against it — confirms or corrects every real-data
   assumption listed above, most importantly the CFAR threshold.
