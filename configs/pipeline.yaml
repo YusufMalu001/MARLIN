@@ -1,0 +1,13 @@
+run_id: pipeline_demo
+seed: 11
+description: >
+  marlin demo's default config - a fully simulated scenario built from real
+  xView3 TRAIN-split vessel positions (no real AIS file ships with this
+  repo; see PROGRESS.md). Reuses a scene_id already confirmed real in
+  configs/run_anomaly_eval.yaml.
+params:
+  labels_root: data
+  split: train
+  scene_id: 0791adb6b1cef4f1t
+  preset: dense_hard
+  acquisition_time: "2024-01-01T12:00:00+00:00"

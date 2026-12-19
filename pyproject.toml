@@ -26,6 +26,9 @@ dependencies = [
   "pillow",
 ]
 
+[project.scripts]
+marlin = "marlin.pipeline.cli:main"
+
 [project.optional-dependencies]
 dev = [
   "pytest",
