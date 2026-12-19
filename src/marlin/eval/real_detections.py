@@ -117,11 +117,12 @@ def build_real_detection_bundle(
     )
 
     sar_obs = sar_observations_from_detections(real_detections_df)
-    query_time = (
-        pd.Timestamp(real_detections_df["acquisition_time"].iloc[0])
-        if len(real_detections_df)
-        else pd.Timestamp(acquisition_time)
-    )
+    # Always the caller's explicit acquisition_time, not derived from the
+    # real detections: a real scene's own `acquisition_time` is frequently
+    # None (xView3 scene IDs rarely encode a parseable date - the same
+    # reason scripts/run_anomaly_eval.py hardcodes its own ACQUISITION_TIME
+    # rather than reading one from real detections).
+    query_time = pd.Timestamp(acquisition_time)
     tracks = (
         build_tracks(sim_result.ais_messages) if not sim_result.ais_messages.empty else {}
     )

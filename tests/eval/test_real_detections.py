@@ -1,10 +1,18 @@
+from datetime import UTC, datetime
+
 import pandas as pd
 
-from marlin.eval.real_detections import match_detections_to_ground_truth
+from marlin.eval.real_detections import (
+    build_real_detection_bundle,
+    match_detections_to_ground_truth,
+)
+from marlin.fusion.simulate import PRESETS
 from marlin.sar.schemas import SARDetection
 
 
-def _det(det_id: str, lon: float, lat: float) -> SARDetection:
+def _det(
+    det_id: str, lon: float, lat: float, acquisition_time: datetime | None = None
+) -> SARDetection:
     return SARDetection(
         det_id=det_id,
         scene_id="scene_a",
@@ -13,6 +21,7 @@ def _det(det_id: str, lon: float, lat: float) -> SARDetection:
         lon=lon,
         lat=lat,
         score=0.9,
+        acquisition_time=acquisition_time,
     )
 
 
@@ -57,3 +66,25 @@ def test_closer_ground_truth_wins_when_two_detections_compete():
     matched = match_detections_to_ground_truth([close, far], gt_positions, max_gate_m=500.0)
 
     assert matched == {"close": "gt_0"}
+
+
+def test_build_real_detection_bundle_handles_detections_with_no_acquisition_time():
+    """Regression test: a real xView3 scene's SARDetections frequently have
+    acquisition_time=None (scene IDs rarely encode a parseable date) - this
+    must not crash the query-time derivation used for AIS interpolation."""
+    real_detections = [_det("real_0", 10.0, 50.0, acquisition_time=None)]
+    vessels = pd.DataFrame(
+        {
+            "scene_id": ["scene_a"] * 2,
+            "detect_lon": [10.0, 10.01],
+            "detect_lat": [50.0, 50.01],
+            "vessel_length_m": [40.0, 60.0],
+        }
+    )
+    acquisition_time = datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC)
+
+    bundle = build_real_detection_bundle(
+        real_detections, vessels, acquisition_time, PRESETS["sparse_easy"], match_gate_m=1000.0
+    )
+
+    assert len(bundle.sar_obs) == 1

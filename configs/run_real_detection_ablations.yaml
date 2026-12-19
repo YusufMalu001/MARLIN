@@ -1,0 +1,29 @@
+run_id: real_detection_ablations_v1
+seed: 13
+description: >-
+  Prompt 10: re-runs ablations A1 (fixed-radius vs spatiotemporal) and A3
+  (independent-NN vs global Hungarian assignment) against the real trained
+  YOLO detector's real output, instead of the simulator's synthetic
+  detections. Uses the 2 real xView3 VALIDATION-split scenes (the only
+  scenes with real downloaded raster imagery in this repo - TEST-split
+  scene IDs have labels only, no imagery) - a necessary, honestly-stated
+  deviation from configs/run_ablations.yaml's TEST-split scenes, see the
+  script's own docstring. AIS stays simulated (no real AIS file exists in
+  this repo). Scope reduced to 2 ablations x 1 preset x fewer seeds than
+  P7's full grid, since each scenario here also costs one real detector
+  inference pass over a whole scene - slow on this CPU-only machine.
+params:
+  labels_root: data
+  val_scenes:
+    - 590dd08f71056cacv
+    - b1844cde847a3942v
+  preset: sparse_easy
+  n_seeds: 3
+  match_gate_m: 1000.0
+  detector_config_path: configs/detector_yolo.yaml
+  calibration_weights_path: configs/weights.yaml
+  # The actual best checkpoint by real mAP50 across the whole resume chain
+  # (train/train_resumed/train_resumed_2/train_resumed_3) - confirmed
+  # 2026-12-19 after training genuinely finished all 60 epochs (see
+  # PROGRESS.md), not just the original run's own best.pt.
+  weights_path_pt: outputs/detector_yolo_v1/train_resumed/weights/best.pt
