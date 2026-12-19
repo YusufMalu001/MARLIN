@@ -87,11 +87,22 @@ def _finish_pipeline(
 
     sar_obs = sar_observations_from_detections(detections_df)
     sar_by_det_id = {o.det_id: o for o in sar_obs}
-    query_time = (
-        pd.Timestamp(detections_df["acquisition_time"].iloc[0])
-        if len(detections_df)
-        else pd.Timestamp.now()
-    )
+    # A real scene's own acquisition_time is None whenever its scene_id isn't
+    # in marlin.data.scene_mapping's lookup (most real xView3 scene_ids don't
+    # embed a parseable date themselves). Falling back to now() here would be
+    # wrong, not just imprecise: it silently extrapolates every AIS track
+    # from its own (possibly years-old) timestamps out to today, producing
+    # wild, meaningless positions rather than a visible failure - caught by
+    # a regression test showing an out-of-range projection center. Falling
+    # back to the AIS data's own median timestamp instead keeps any
+    # necessary extrapolation small and within the data's real time range.
+    query_time = pd.Timestamp.now(tz="UTC")
+    if len(detections_df):
+        candidate = pd.Timestamp(detections_df["acquisition_time"].iloc[0])
+        if pd.notna(candidate):
+            query_time = candidate
+        elif not cleaned.empty:
+            query_time = pd.Timestamp(cleaned["timestamp"].median())
     ais_obs = ais_observations_from_tracks(tracks, query_time)
 
     logger.info("associating %d detections with %d tracks", len(sar_obs), len(tracks))

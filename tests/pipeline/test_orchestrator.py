@@ -71,3 +71,21 @@ def test_run_from_scenario_summary_matches_written_associations(tmp_path):
     unmatched = pd.read_csv(out_dir / "unmatched.csv")
     assert len(unmatched) == summary.n_unmatched
     assert len(associations) == summary.n_matched + summary.n_ambiguous
+
+
+def test_run_from_scenario_handles_detections_with_no_acquisition_time(tmp_path):
+    """Regression test: a real scene's detections frequently have
+    acquisition_time=None (real xView3 scene_ids rarely embed a parseable
+    date - see marlin.data.scene_mapping) - this must fall back to now()
+    for the AIS-interpolation query_time, not crash with a NaT query_time."""
+    vessels = _small_vessels()
+    acquisition_time = datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC)
+    result = generate_scenario(vessels, acquisition_time, PRESETS["sparse_easy"])
+    result.detections["acquisition_time"] = None
+
+    config, config_path = _config(tmp_path, run_id="pipeline_test_no_acq_time")
+    out_dir = tmp_path / "out3"
+
+    summary = run_from_scenario(result, config, config_path, out_dir)
+
+    assert summary.n_detections == len(result.detections)
