@@ -34,5 +34,9 @@ env/
 .idea/
 .DS_Store
 
+# Local dev-server tooling (this machine's browser-preview config, not part
+# of the project)
+.claude/
+
 # uv
 uv.lock.tmp
