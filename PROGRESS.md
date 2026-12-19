@@ -294,8 +294,23 @@ Running log for MARLIN. Updated at the end of every task.
   lower peak memory use before relaunching. Resumed run launched for real: 45
   remaining epochs, confirmed running with a visibly lower memory footprint than the
   original (~3.4GB RSS vs ~6.5-6.9GB).
+- **Second interruption: machine reboot, not OOM (2026-12-19 ~11:33 IST)**: the
+  resumed run died again, this time because the whole machine rebooted (confirmed via
+  `uptime`/`journalctl` showing a fresh boot at 11:33 and a sleep-button event just
+  before it — not a kernel OOM kill; `dmesg` showed no OOM entry this time, and
+  available memory was actually healthy, ~6GB, right up to the last log line at
+  08:46). The resumed run had completed 27 more epochs (42/60 overall) before dying,
+  with `train_resumed/weights/last.pt` intact. Generalized `scripts/train_detector.py`'s
+  resume logic to handle *repeated* crashes/resumes: `_run_chain()` now walks
+  `train`, `train_resumed`, `train_resumed_2`, ... as a chain, sums completed epochs
+  across every run in it (ultralytics restarts its own epoch numbering at 1 each
+  time), and resumes from whichever run is most recent - each resume gets its own
+  run directory and log file (`train_resumed_2.log` this time) rather than
+  overwriting `train_resumed.log`. Relaunched: 18 epochs remaining, running cleanly
+  on a freshly-booted machine with ~12GB available memory.
 - **P2b remaining**: once the resumed background training run finishes
-  (`outputs/detector_yolo_v1/train_resumed.log`), run
+  (latest log: `outputs/detector_yolo_v1/train_resumed_2.log`, or whatever the most
+  recent `train_resumed_N.log` is per `_run_chain()` if it crashes again), run
   `python scripts/evaluate_detector.py` for real metrics against the trained weights,
   and update PROGRESS.md with the actual precision/recall/F1/AP numbers — do not
   report any number before that real run exists. `TorchvisionDetector`/

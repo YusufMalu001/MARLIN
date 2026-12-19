@@ -14,9 +14,12 @@ Verify (smoke test only, synchronous, prints its own result):
     python scripts/train_detector.py configs/detector_yolo.yaml
     cat outputs/detector/detector_yolo_v1/train.log   # once the real run starts logging
 
-If the background run dies (e.g. the kernel's OOM killer), `--launch-resume`
-continues from `train/weights/last.pt` for whatever epochs remain, logging to
-`train_resumed.log` rather than overwriting the original log.
+If the background run dies (e.g. the kernel's OOM killer, or a machine reboot),
+`--launch-resume` continues from the most recent run's `weights/last.pt` for
+whatever epochs remain of the configured total. Each resume gets its own run
+directory and log file (`train_resumed.log`, `train_resumed_2.log`, ...), chained
+so repeated crashes/resumes never overwrite an earlier run's log, and the epoch
+count remaining is computed from every run in the chain, not just the latest one.
 """
 
 from __future__ import annotations
@@ -116,25 +119,54 @@ def _completed_epochs(results_csv: Path) -> int:
     return max(len(lines) - 1, 0)
 
 
+def _run_chain(out_dir: Path) -> list[Path]:
+    """Every run directory in the resume chain, oldest first: `train`, then
+    `train_resumed`, `train_resumed_2`, ... Each resume restarts ultralytics'
+    own epoch numbering at 1 in a fresh directory, so the chain - not any one
+    run's `results.csv` - is what tells us how many epochs have *really*
+    completed, and which checkpoint is the most recent."""
+    chain = []
+    idx = 0
+    while True:
+        name = "train" if idx == 0 else ("train_resumed" if idx == 1 else f"train_resumed_{idx}")
+        path = out_dir / name
+        if not path.exists():
+            break
+        chain.append(path)
+        idx += 1
+    return chain
+
+
+def _next_run_name(out_dir: Path) -> str:
+    idx = len(_run_chain(out_dir))
+    return "train" if idx == 0 else ("train_resumed" if idx == 1 else f"train_resumed_{idx}")
+
+
 def launch_resume(config_path: Path) -> None:
-    """Launches a background run continuing from `train/weights/last.pt` for
-    whatever epochs remain of the configured total - for recovering from a
-    crash (e.g. the kernel's OOM killer) without starting over from the base
-    weights. Logs separately from the original run's train.log so the two
-    aren't interleaved."""
+    """Launches a background run continuing from the resume chain's most
+    recent `weights/last.pt` for whatever epochs remain of the configured
+    total - for recovering from a crash (e.g. the kernel's OOM killer, or a
+    machine reboot) without starting over from the base weights. Each resume
+    gets its own run directory and log file, chained via `_run_chain`, so
+    repeated crashes/resumes never overwrite an earlier run's log."""
     config = RunConfig.from_yaml(config_path)
     p = config.params
     out_dir = config.output_dir()
-    weights_path = out_dir / "train" / "weights" / "last.pt"
+
+    chain = _run_chain(out_dir)
+    if not chain:
+        raise FileNotFoundError(f"no previous run found to resume under {out_dir}")
+    weights_path = chain[-1] / "weights" / "last.pt"
     if not weights_path.exists():
         raise FileNotFoundError(f"no checkpoint to resume from: {weights_path}")
 
-    completed = _completed_epochs(out_dir / "train" / "results.csv")
+    completed = sum(_completed_epochs(run_dir / "results.csv") for run_dir in chain)
     remaining = max(p["epochs"] - completed, 1)
+    run_name = _next_run_name(out_dir)
     print(f"resuming from {weights_path} ({completed} epochs already completed, "
-          f"{remaining} remaining)")
+          f"{remaining} remaining, this run: {run_name})")
 
-    log_path = out_dir / "train_resumed.log"
+    log_path = out_dir / f"{run_name}.log"
     cmd = [sys.executable, str(Path(__file__).resolve()), str(config_path), "--mode", "resume"]
     with log_path.open("w") as log_file:
         subprocess.Popen(  # noqa: S603 - fixed, locally-defined command, not user input
@@ -215,9 +247,11 @@ if __name__ == "__main__":
         device = "0" if torch.cuda.is_available() else "cpu"
 
         if resume_worker_mode:
-            base_weights = str(out_dir / "train" / "weights" / "last.pt")
-            epochs = max(p["epochs"] - _completed_epochs(out_dir / "train" / "results.csv"), 1)
-            run_name = "train_resumed"
+            chain = _run_chain(out_dir)
+            base_weights = str(chain[-1] / "weights" / "last.pt")
+            completed = sum(_completed_epochs(run_dir / "results.csv") for run_dir in chain)
+            epochs = max(p["epochs"] - completed, 1)
+            run_name = _next_run_name(out_dir)
         else:
             base_weights = p["base_weights"]
             epochs = p["epochs"]
