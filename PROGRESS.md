@@ -29,9 +29,40 @@ Running log for MARLIN. Updated at the end of every task.
       5 named presets (sparse/dense x easy/hard, plus `time_offset_stress`) generating AIS
       tracks around real xView3 ground-truth vessels with known det_id<->mmsi ground truth;
       explicitly a simulation-based benchmark, not real-AIS validation (see Open issues)
-- [x] **P6 — Association**: SAR-AIS association engine (module C, **primary
-      contribution**) — gated global (Hungarian) assignment with honest
-      `unmatched_reason`s; tested against hand-built and synthetic-pipeline scenarios
+- [x] **P6 — Association (simple engine)**: `engine.py::associate_detections` — gated
+      global (Hungarian) assignment with honest `unmatched_reason`s on raw
+      `SARDetection`/AIS-track inputs; this is the real pipeline's association step
+      today, tested against hand-built and synthetic-pipeline scenarios
+- [x] **P6b — Association (three-method research contribution)**: the actual primary
+      contribution — `Associator` framework (`associator_base.py`) with three
+      pluggable methods on the normalized `SarObservation`/`AisObservation` schemas,
+      kept deliberately separate from the simple engine above (different inputs,
+      richer output, not used by the real pipeline yet — see Next):
+      - `FixedRadiusAssociator` (Method 1): no motion model, raw distance+time gate,
+        independent-NN or greedy-one-to-one assignment — a genuinely weaker baseline.
+      - `SpatioTemporalAssociator` (Method 2): motion-compensated (dead-reckoning)
+        position, a KD-tree-gated region that grows with time offset and speed,
+        independent nearest-neighbour only; `spatial_only` toggle for the
+        spatial-only-vs-spatiotemporal ablation.
+      - `UncertaintyAwareAssociator` (Method 3): Mahalanobis-distance cost (combined
+        SAR+AIS uncertainty, isotropic — see Open issues), plus time, velocity, and
+        class-compatibility terms with per-pair weight renormalization whenever a
+        term is unavailable (never a penalty); global Hungarian assignment via the
+        augmented bipartite-matching-with-rejection formulation; calibrated
+        confidence, margin-based ambiguity flagging, and the three-hypothesis
+        `unmatched_reason` mapped onto the existing 4-value enum.
+      - `calibration.py`/`scripts/calibrate_fusion_weights.py`: logistic-regression
+        weight fit on simulated scenarios over the 5 real TRAIN scenes, threshold +
+        confidence calibration on the 2 real VALIDATION scenes — reuses the existing
+        official split, never touches the test split. Numbers below are from the
+        real run against real xView3 ground-truth vessels (simulated AIS — see
+        Open issues on what this validates and doesn't).
+      - `JPDAAssociator`: stretch-goal stub, `NotImplementedError`, same pattern as
+        `sar/torchvision_detector.py`.
+      - `scripts/association_worked_example.py`: a hand-built 4-detection/3-track
+        scene demonstrating the full cost matrix, global assignment resolving
+        contention (using the class-compatibility term to correctly disambiguate two
+        close candidates), and ambiguity flagging — run it to see the mechanics.
 - [ ] **P7 — Ablations**: association engine ablation studies
 - [ ] **P8 — Anomaly**: anomaly / review-priority scoring (module D)
 - [ ] **P9 — Map/Pipeline**: end-to-end pipeline orchestration and map visualization
@@ -261,11 +292,37 @@ Running log for MARLIN. Updated at the end of every task.
   `threshold_factor` was. This is the natural subject for P7's ablations once there's a
   real (or at least more realistic, paired SAR+AIS) scenario to tune against — don't
   report these as validated.
-- **P5 is still informal.** The association engine's tests build small scenario
-  fixtures ad hoc (hand-built tracks in `tests/fusion/test_engine.py`, and one
-  synthetic-scene-plus-synthetic-AIS case in the integration test) rather than through
-  a dedicated, reusable "paired SAR/AIS scenario" generator module. That's worth
-  building properly before P7's ablations need many such scenarios.
+- **P5 is still informal for the simple engine's own tests.** `tests/fusion/
+  test_engine.py` and the integration test still build scenario fixtures ad hoc,
+  rather than through `marlin.fusion.simulate`. P6b's calibration now *does* use
+  the simulator properly for the three-method framework — this item is about the
+  older, simpler engine's tests specifically, not the whole project.
+- **P6b's `UncertaintyAwareAssociator` uses isotropic covariance.** Both
+  `SarObservation.sigma_m` and `AisObservation.sigma_m` are scalars, not full 2x2
+  covariances (a project-wide simplification — see `marlin.data.observations`'s
+  docstring), so the combined covariance the Mahalanobis term uses is always
+  `diag(sigma**2, sigma**2)`. The matrix-inverse code is written generally (not
+  algebraically simplified for this case), so no interface change is needed if
+  anisotropic covariance (e.g. SAR along/cross-track error) is ever modeled.
+- **`V_ij` (velocity/course term) is disabled for every real pair today.** It only
+  activates when both `SarObservation.heading_est` and `AisObservation.cog_deg` are
+  present; no real xView3 detection in this project populates `heading_est` — a
+  single Sentinel-1 pass gives very limited motion information about a point
+  detection. The term stays implemented for whichever detector eventually
+  estimates heading; until then, Method 3's cost is effectively distance+time
+  (+class when known).
+- **`JPDAAssociator` is an intentionally unimplemented stretch goal** (raises
+  `NotImplementedError`), same status as `TorchvisionDetector`/
+  `TransformerDetector` in module A.
+- **P6b is calibrated against simulated AIS, not real AIS** — see
+  `marlin.fusion.simulate`'s own documented caveat. The validation F1/precision/
+  recall below describe how well Method 3 recovers the *simulator's own* known
+  ground truth under its noise model, not real-world association performance.
+  Real-AIS validation remains a separate, unstarted stage (same caveat as P3).
+- **P6b is not wired into the real end-to-end pipeline yet** — `engine.py`'s
+  simple `associate_detections` is still what the pipeline integration test
+  exercises. Swapping in the three-method framework (and deciding which method the
+  pipeline should default to) is future work, not done here.
 
 ## Next
 
@@ -277,7 +334,14 @@ Running log for MARLIN. Updated at the end of every task.
 - P7: ablate `AssociationConfig`'s gating parameters against `marlin.fusion.simulate`'s
   presets, now that P5 exists to ablate against - run the real association engine
   (not just the simulator) over each preset's `detections.parquet`/`ais.parquet` and
-  compare its output to `ground_truth.csv`.
+  compare its output to `ground_truth.csv`. Natural to extend this to compare all
+  three P6b methods against each other across presets, once the calibration run
+  below has produced real `configs/weights.yaml` numbers to include.
+- **P6b remaining**: run `python scripts/calibrate_fusion_weights.py
+  configs/calibrate_fusion_weights.yaml` for real against the 5 train / 2
+  validation scenes, inspect the written `configs/weights.yaml`, and update this
+  file with the actual calibrated weights and validation F1/precision/recall - do
+  not report any calibration number before that real run exists.
 - Define remaining shared schemas (`AISTrack`, `AnomalyRecord`) as pydantic/dataclass
   models — continues P4.
 - Start P8 (anomaly / review-priority scoring, module D) — it consumes
