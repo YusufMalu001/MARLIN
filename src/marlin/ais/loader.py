@@ -1,8 +1,10 @@
 """AIS CSV loading, normalized to this module's internal column names.
 
 Real AIS exports use varied column names — e.g. the US Coast Guard / Marine
-Cadastre format has MMSI, BaseDateTime, LAT, LON, SOG, COG, Heading, Status —
-so loading normalizes via an alias table rather than assuming one schema.
+Cadastre format has MMSI, BaseDateTime, LAT, LON, SOG, COG, Heading, Status,
+and Kystverket's (Norway) HAIS export has date_time_utc, longitude, latitude,
+course_over_ground, true_heading, speed_over_ground, status — so loading
+normalizes via an alias table rather than assuming one schema.
 """
 
 from __future__ import annotations
@@ -19,14 +21,18 @@ COLUMN_ALIASES: dict[str, str] = {
     "mmsi": "mmsi",
     "basedatetime": "timestamp",
     "datetime": "timestamp",
+    "datetimeutc": "timestamp",
     "timestamp": "timestamp",
     "lat": "lat",
     "latitude": "lat",
     "lon": "lon",
     "longitude": "lon",
     "sog": "sog_knots",
+    "speedoverground": "sog_knots",
     "cog": "cog_deg",
+    "courseoverground": "cog_deg",
     "heading": "heading_deg",
+    "trueheading": "heading_deg",
     "status": "nav_status",
     "navstatus": "nav_status",
 }
