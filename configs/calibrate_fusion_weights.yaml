@@ -1,0 +1,39 @@
+# Calibrates Method 3 (UncertaintyAwareAssociator)'s cost weights,
+# unmatched-cost threshold, and confidence calibration - see
+# src/marlin/fusion/calibration.py's module docstring for the method.
+# Reuses the exact official xView3 train/validation scene split already
+# used by configs/oracle_detections.yaml and configs/detector_yolo.yaml -
+# no new split is constructed here.
+run_id: fusion_weights_v1
+seed: 7
+description: >-
+  Logistic-regression weight calibration for the UncertaintyAwareAssociator
+  (module C, Method 3), fit on simulated SAR-AIS scenarios over the 5 real
+  xView3 TRAIN scenes, with the unmatched-cost threshold and confidence
+  calibration chosen on the 2 real VALIDATION scenes - never on train,
+  never on the test split. SIMULATION-BASED calibration (see
+  marlin.fusion.simulate's module docstring): simulated AIS over real SAR
+  ground-truth vessels, not real AIS.
+params:
+  labels_root: data
+  train_scenes:
+    - 05bc615a9b0e1159t
+    - 2899cfb18883251bt
+    - 72dba3e82f782f67t
+    - cbe4ad26fe73f118t
+    - e98ca5aba8849b06t
+  val_scenes:
+    - 590dd08f71056cacv
+    - b1844cde847a3942v
+  # Presets to generate per scene (both train and validation), for a mix
+  # of easy/hard, sparse/dense conditions rather than calibrating against
+  # one scenario type only.
+  presets:
+    - sparse_easy
+    - sparse_hard
+    - dense_easy
+    - dense_hard
+    - time_offset_stress
+  negative_radius_m: 20000.0
+  threshold_candidates: [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 15.0]
+  weights_output_path: configs/weights.yaml
