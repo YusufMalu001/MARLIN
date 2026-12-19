@@ -50,7 +50,9 @@ Running log for MARLIN. Updated at the end of every task.
         term is unavailable (never a penalty); global Hungarian assignment via the
         augmented bipartite-matching-with-rejection formulation; calibrated
         confidence, margin-based ambiguity flagging, and the three-hypothesis
-        `unmatched_reason` mapped onto the existing 4-value enum.
+        `unmatched_reason` mapped onto the existing 4-value enum. **Now the
+        real pipeline's associator** (`marlin.pipeline.orchestrator`, P9) —
+        no longer "not used by the real pipeline yet".
       - `calibration.py`/`scripts/calibrate_fusion_weights.py`: logistic-regression
         weight fit on simulated scenarios over the 5 real TRAIN scenes, threshold +
         confidence calibration on the 2 real VALIDATION scenes — reuses the existing
@@ -127,7 +129,9 @@ Running log for MARLIN. Updated at the end of every task.
       `sequence_stub.py` (`SequenceAnomalyDetector`) is an intentionally
       unimplemented stretch goal, same pattern as `JPDAAssociator`.
       `output.py` is the first reusable GeoJSON/CSV writer pair in the repo.
-- [ ] **P9 — Map/Pipeline**: end-to-end pipeline orchestration and map visualization
+- [x] **P9 — Map/Pipeline**: end-to-end pipeline orchestration (`marlin.pipeline`) and
+      interactive map (`marlin.viz`) — `marlin run`/`marlin demo` CLI, real run
+      verified, real `map.html` opened and layer-toggled in a browser. See Done below.
 - [ ] **P10 — Report**: final written report, built only from real `outputs/` runs
 
 ## Done
@@ -348,6 +352,59 @@ Running log for MARLIN. Updated at the end of every task.
     detector recovers an anomaly the simulator planted, never real-world anomaly
     detection performance.
 
+- **P9 — End-to-end pipeline (`marlin.pipeline`) + interactive map (`marlin.viz`).**
+  - `src/marlin/sar/detect.py`: `detect_scene()`/`merge_tile_detections()`/
+    `resolve_weights_path()` moved out of `scripts/detect_scene.py` (now a thin
+    CLI wrapper over it) so the pipeline and the standalone script share one
+    real-scene-detection implementation, not two.
+  - `marlin.pipeline.orchestrator`: `run_from_scenario()` (a simulated
+    `ScenarioResult`) and `run_from_real_scene()` (a real SAR scene + optional
+    real AIS CSV) share one tail - clean AIS -> `build_tracks` -> SAR/AIS
+    observations -> `UncertaintyAwareAssociator` (Method 3, the three-method
+    research contribution, P6b) -> all 5 `marlin.anomaly` categories -> write
+    `detections.geojson`, `associations.csv`, `unmatched.csv`,
+    `anomalies.{csv,geojson}`, `run_summary.json`, a config copy, and
+    `map.html`. `run_from_real_scene` raises a clear `FileNotFoundError`
+    naming what's missing when no `--ais` file is given, rather than silently
+    falling back to simulation - **honestly, no real AIS file ships with this
+    repo**, so `marlin run`'s happy path is untested against real data; only
+    its error path is (two dedicated tests).
+  - `marlin.viz.map_builder`: one self-contained `folium` map - SAR detections
+    colored by association status, AIS tracks (polyline of real fixes +
+    predicted-position marker with an uncertainty circle), association lines
+    with confidence/margin tooltips, one toggleable layer per anomaly
+    category, a static legend, and an embedded sorted anomaly table. Every
+    anomaly popup and the table header carry the literal string
+    `"review priority, not a finding of wrongdoing"` (CLAUDE.md's terminology
+    rule, enforced in the map, not just in `AnomalyRecord`).
+  - `marlin` CLI (`marlin.pipeline.cli`, `[project.scripts]` entry in
+    `pyproject.toml` - first console script in this repo): `marlin run
+    --scene --split --ais --config --out` and `marlin demo [--preset]
+    [--config] [--out]`, argparse (stdlib, no new dependency), INFO-level
+    logging at each pipeline stage. `configs/pipeline.yaml` defaults `demo`
+    to the `dense_hard` preset against a real xView3 TRAIN-split scene
+    (`0791adb6b1cef4f1t`, already confirmed real for P8).
+  - **Real run, for real**: `marlin demo` (installed console script,
+    `dense_hard` preset) against scene `0791adb6b1cef4f1t` produced 108 real
+    SAR detections, 67 AIS tracks, 41 matched / 13 ambiguous / 54 unmatched,
+    and 322 anomaly records across all 5 categories (`outputs/demo_dense_hard/
+    run_summary.json`, not committed - gitignored per CLAUDE.md). Opened the
+    real `map.html` in a browser (served over local HTTP, since a bare
+    `file://` open is blocked by this sandbox's cross-origin policy for CDN
+    assets - confirmed by directly fetching the same CDN URL successfully in
+    a plain tab, so this is a sandbox artifact, not a real-world issue;
+    documented here for transparency, not hidden): the OpenStreetMap basemap,
+    every detection/track/association/anomaly layer, the layer control, and
+    the legend/anomaly-table overlays all rendered correctly, and toggling
+    the "AIS tracks" checkbox off actually removed the track polylines from
+    the map - confirmed, not assumed.
+  - **Found and fixed one real bug during this verification**: the static
+    legend `<div>` and Leaflet's own layer control both defaulted to the
+    map's top-right corner, so the legend's fixed-position overlay silently
+    absorbed clicks meant for the layer-control checkboxes underneath it
+    (confirmed via a blocked-click error, not guessed) - moved the legend to
+    bottom-right; re-verified the same checkbox click now toggles the layer.
+
 ## Open issues / decisions
 
 - **Python version — resolved**: originally targeted 3.11, but only 3.14 was available
@@ -485,9 +542,12 @@ Running log for MARLIN. Updated at the end of every task.
   `marlin.fusion.simulate`'s caveat) — not real-world validated performance.
 - `AnomalyRecord` is now defined (`marlin.anomaly.schemas`), completing P4's
   remaining schema gap. **P8: done, real numbers above.**
-- Start P9 (end-to-end pipeline + interactive map, `marlin.pipeline`/`marlin.viz`)
-  - it wires modules A-D together and reuses `marlin.anomaly.output`'s
-  GeoJSON/CSV writers directly for `anomalies.geojson`.
+- **P9: done, real run verified above** (`marlin.pipeline`/`marlin.viz`, `marlin`
+  CLI). `marlin run`'s real-SAR-scene path still needs a real AIS CSV to
+  exercise its happy path - only its clear-error path is tested today, since
+  no real AIS file exists in this repo (see Open issues).
+- Start P10 (integrate the real detector once training finishes, then write
+  `reports/MARLIN_report.md`) - gated on the background training run below.
 - **Real training crashed and was resumed (2026-12-18 ~22:53 IST)**: the kernel's OOM
   killer terminated the original background training process at epoch 16/60 (batch 8,
   other apps on the machine were under memory pressure at the same time - not caused
