@@ -2,6 +2,9 @@
 NMS merge across tile overlaps -> scene-level detections -> geographic
 coordinates -> GeoParquet + GeoJSON.
 
+The actual detection logic lives in `marlin.sar.detect` (shared with
+`marlin.pipeline.orchestrator`); this script is CLI glue plus output writing.
+
 Usage:
     python scripts/detect_scene.py <scene_id> <split> [config_path] [weights_path]
 
@@ -28,12 +31,13 @@ from shapely.geometry import Point
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from marlin.data.scene import XView3Scene  # noqa: E402
-from marlin.data.tiling import generate_tile_grid  # noqa: E402
 from marlin.pipeline.config import RunConfig  # noqa: E402
-from marlin.sar.nms import non_max_suppression_bbox  # noqa: E402
-from marlin.sar.schemas import SARDetection, YoloDetectorConfig  # noqa: E402
-from marlin.sar.yolo_detector import YoloDetector  # noqa: E402
+from marlin.sar.detect import (  # noqa: E402, F401
+    detect_scene,
+    merge_tile_detections,
+    resolve_weights_path,
+)
+from marlin.sar.schemas import SARDetection  # noqa: E402
 
 DEFAULT_CONFIG_PATH = Path("configs/detector_yolo.yaml")
 
@@ -48,67 +52,6 @@ REQUIRED_COLUMNS = (
     "est_length_m",
     "pos_uncertainty_m",
 )
-
-
-def resolve_weights_path(config: RunConfig) -> str:
-    trained = config.output_dir() / "train" / "weights" / "best.pt"
-    if trained.exists():
-        return str(trained)
-    return config.params["base_weights"]
-
-
-def merge_tile_detections(
-    detections: list[SARDetection], iou_threshold: float
-) -> list[SARDetection]:
-    """Merges near-duplicate detections of the same vessel produced by
-    adjacent, overlapping tiles, keeping the highest-scoring copy of each."""
-    without_bbox = [d for d in detections if d.bbox_px is None]
-    with_bbox = [d for d in detections if d.bbox_px is not None]
-
-    candidates = [(d.bbox_px, d.score) for d in with_bbox]
-    kept_pairs = non_max_suppression_bbox(candidates, iou_threshold)
-
-    kept: list[SARDetection] = []
-    remaining = list(zip(with_bbox, candidates, strict=True))
-    for target in kept_pairs:
-        for i, (detection, pair) in enumerate(remaining):
-            if pair == target:
-                kept.append(detection)
-                del remaining[i]
-                break
-    return kept + without_bbox
-
-
-def detect_scene(
-    scene_id: str,
-    split: str,
-    config: RunConfig,
-    weights_path: str | None = None,
-) -> list[SARDetection]:
-    p = config.params
-    data_root = Path(p["data_root"]) / split
-    scene = XView3Scene.open(data_root, scene_id)
-    tiles = generate_tile_grid(
-        scene.height, scene.width, tile_size=p["tile_size"], overlap=p["overlap"]
-    )
-
-    detector_config = YoloDetectorConfig(
-        weights_path=weights_path or resolve_weights_path(config),
-        imgsz=p["imgsz"],
-        assumed_localization_error_px=p["assumed_localization_error_px"],
-        nms_iou_threshold=p["nms_iou_threshold"],
-    )
-    detector = YoloDetector(detector_config)
-
-    all_detections: list[SARDetection] = []
-    for tile in tiles:
-        all_detections.extend(detector.detect_in_tile(scene, tile))
-
-    merged = merge_tile_detections(all_detections, p["nms_iou_threshold"])
-    with_ids = [
-        d.model_copy(update={"det_id": f"{scene_id}_{i}"}) for i, d in enumerate(merged)
-    ]
-    return with_ids
 
 
 def write_detections(detections: list[SARDetection], out_dir: Path) -> tuple[Path, Path]:
