@@ -310,7 +310,11 @@ def main(config_path: Path) -> None:
             f"95% CI=[{row['ci_low']:.4f}, {row['ci_high']:.4f}] ({sig}); "
             f"winner: {winner}"
         )
-        if row["mean_diff"] < 0 or not row["significant"]:
+        # mean_diff = variant_a (baseline) - variant_b (the proposed/more
+        # complex method in every A1-A4 pairing above) - so the proposed
+        # method wins when mean_diff < 0. Flag when it does NOT win, or
+        # when it wins but not significantly.
+        if row["mean_diff"] >= 0 or not row["significant"]:
             print(
                 f"  FLAG: the proposed/more-complex method ({row['variant_b']}) "
                 f"did not clearly beat {row['variant_a']} here."

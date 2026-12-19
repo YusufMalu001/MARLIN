@@ -63,7 +63,54 @@ Running log for MARLIN. Updated at the end of every task.
         scene demonstrating the full cost matrix, global assignment resolving
         contention (using the class-compatibility term to correctly disambiguate two
         close candidates), and ambiguity flagging — run it to see the mechanics.
-- [ ] **P7 — Ablations**: association engine ablation studies
+- [x] **P7 — Ablations**: evaluation harness (`marlin.eval.metrics`/`harness`/
+      `figures`) + `scripts/run_ablations.py`. Real run against 3 real xView3
+      TEST-split scenes (`data/public.csv` — never touched by P6b's calibration,
+      which only read `train.csv`/`validation.csv`), all 5 simulator presets, 5
+      seeds each. Results, real numbers, from
+      `outputs/ablations_v1/{results.csv, summary.md}`:
+      - **A1 (fixed-radius vs spatiotemporal)**: mean F1 diff = +0.0102,
+        95% CI [-0.0033, 0.0224], **not significant**. Motion compensation alone
+        does not clearly beat the no-motion-model baseline here.
+      - **A2 (spatial-only vs full spatiotemporal)**: mean F1 diff = -0.0058,
+        95% CI [-0.0101, -0.0020], **significant**: adding time compensation to
+        the gate helps, modestly.
+      - **A3 (independent-NN vs global Hungarian assignment)**: mean F1 diff =
+        -0.0724, 95% CI [-0.0924, -0.0534], **significant** — by far the
+        largest effect measured. Global assignment is the real driver of
+        Method 3's advantage over Methods 1/2, more than the uncertainty
+        modeling itself (see A4).
+      - **A4 (without vs with Mahalanobis uncertainty)**: mean F1 diff =
+        -0.0086, 95% CI [-0.0185, 0.0014], **not significant**. Negative result,
+        reported honestly: the uncertainty-aware distance term does not show a
+        statistically significant improvement over plain Euclidean distance in
+        this benchmark, given everything else already fixed by A3's global
+        assignment.
+      - Density sweep (1.0x–4.0x) and time-offset-noise sweep (5s–600s): both
+        show the expected monotonic F1 decline (figures in
+        `outputs/ablations_v1/figures/`).
+      - **Confidence calibration is badly miscalibrated on these scenes**:
+        ECE ≈ 0.58 — true matches' mean predicted confidence (~0.05) is far
+        below their empirical accuracy (~0.63). Plausible cause: `configs/
+        weights.yaml`'s Platt-scaling fit (`fit_confidence_calibration`) was
+        fit on VALIDATION-scene cost values, and did not transfer to these
+        TEST-scene scenarios' cost distribution — worth revisiting (e.g.
+        fitting on the raw D/T/V/C features directly rather than only the
+        combined scalar cost) before trusting `MatchRecord.confidence` for
+        anything downstream. Not fixed here — Prompt 7 evaluates, it does not
+        recalibrate.
+      - **A5 (environmental-context calibration ablation) is an unimplemented
+        stretch goal**, same honest-stub treatment as `JPDAAssociator`:
+        `SarObservation`/`AisObservation` carry no wind/sea-state field today.
+      - Caught and fixed, during this evaluation, two real bugs in my own
+        summary code (not in the underlying metrics/weights): the console
+        "proposed method did not win" flag and the ablation bar chart's color
+        both had the win/loss sign backwards on first write (fixed before
+        reporting any number above — `scripts/run_ablations.py`/
+        `marlin/eval/figures.py`).
+      - **SIMULATION-BASED**: simulated AIS over real SAR ground truth, per
+        `marlin.fusion.simulate`'s own caveat — not real-world validated
+        association performance.
 - [ ] **P8 — Anomaly**: anomaly / review-priority scoring (module D)
 - [ ] **P9 — Map/Pipeline**: end-to-end pipeline orchestration and map visualization
 - [ ] **P10 — Report**: final written report, built only from real `outputs/` runs
