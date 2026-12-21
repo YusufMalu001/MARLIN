@@ -40,3 +40,11 @@ env/
 
 # uv
 uv.lock.tmp
+
+# LaTeX build artifacts (reports/paper/main.pdf is committed; these are not)
+reports/paper/*.aux
+reports/paper/*.bbl
+reports/paper/*.blg
+reports/paper/*.log
+reports/paper/*.out
+reports/paper/missfont.log

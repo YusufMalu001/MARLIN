@@ -2,7 +2,7 @@
 
 **M**aritime **A**ssociation, **R**econnaissance and **L**ogic for **I**ntelligence from **N**etworked sensors.
 
-A research-grade, reproducible SAR-AIS fusion framework for maritime vessel detection, association, and anomaly intelligence, built on the xView3 dataset. Every number, figure and screenshot below is produced by a real run of this codebase against real xView3 imagery — none is a mockup or placeholder. Full writeup: [reports/MARLIN_report.md](reports/MARLIN_report.md). Running log of what's done, what's next, and every decision's reasoning: [PROGRESS.md](PROGRESS.md).
+A research-grade, reproducible SAR-AIS fusion framework for maritime vessel detection, association, and anomaly intelligence, built on the xView3 dataset. Every number, figure and screenshot below is produced by a real run of this codebase against real xView3 imagery — none is a mockup or placeholder. Full writeup: [reports/MARLIN_report.md](reports/MARLIN_report.md). Formal research-paper rewrite of the same results (LaTeX, two-column CVPR-format, compiled PDF included): [reports/paper/main.pdf](reports/paper/main.pdf). Running log of what's done, what's next, and every decision's reasoning: [PROGRESS.md](PROGRESS.md).
 
 ## What this is
 

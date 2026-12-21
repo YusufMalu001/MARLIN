@@ -1,0 +1,796 @@
+% CVPR 2025 two-column template, reused only for layout (see README.md).
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage{cvpr}
+
+\input{preamble}
+
+\definecolor{cvprblue}{rgb}{0.21,0.49,0.74}
+\usepackage[breaklinks,colorlinks,allcolors=cvprblue]{hyperref}
+\usepackage{url}
+\usepackage{multirow}
+\usepackage{fancyhdr}
+\setlength{\headheight}{12.0pt}
+
+%%%%%%%%% TITLE
+\title{MARLIN: Honest Evaluation of a Three-Method Uncertainty-Aware\\
+Association Engine for SAR--AIS Maritime Vessel Fusion}
+
+\author{Yusuf Malu Bhai Wala \\
+MARLIN Project \\
+Independent Research
+}
+
+\begin{document}
+
+% Not an actual CVPR submission: this document only reuses the CVPR2025
+% two-column LaTeX template for layout (see README.md). cvpr.sty's final
+% mode already prints the real author instead of "Anonymous authors" and
+% suppresses the review-copy watermark; the header below is added so the
+% page does not otherwise look like a bare, unlabeled CVPR paper.
+\maketitle
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{MARLIN Project --- Internal Research Report}
+\rfoot{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+\sloppy
+
+\begin{abstract}
+Maritime domain awareness depends on fusing two complementary but individually incomplete
+sensors: Synthetic Aperture Radar (SAR), which can observe any radar-reflective object
+regardless of whether it broadcasts, and the Automatic Identification System (AIS), which
+gives rich identity and motion data but only for vessels that choose, or are required, to
+transmit it. We present MARLIN, a four-module SAR--AIS fusion framework spanning SAR vessel
+detection, AIS track processing, a three-method uncertainty-aware association engine (the
+project's primary contribution), and a five-category anomaly-intelligence module that scores
+observations for human review priority rather than issuing verdicts. We evaluate every claim
+against data this project actually has: the official xView3-SAR tiny split, a controlled
+SAR--AIS scenario simulator built over real vessel positions, a CPU-only trained YOLO detector,
+and, for one scene, a real historical AIS feed. Our central empirical finding is that global
+(Hungarian) assignment, not motion compensation or Mahalanobis-distance uncertainty modeling,
+is by far the largest driver of association quality in our simulated benchmark (mean $F_1$
+difference $-0.0724$, 95\% CI $[-0.0924, -0.0534]$), while the two more sophisticated
+refinements we hypothesized would help show no significant effect once assignment is held
+fixed. We also report a severe and informative negative result: our trained detector's
+training-time validation metric (mAP50 $=0.487$) collapses under real, scene-level
+geo-referenced scoring (AP $=0.00045$), and this collapse is strong enough to \emph{reverse the
+sign} of our best association-method ablation when real detections replace simulated ones
+($+0.0030$ instead of $-0.0724$). We report these results, and the full set of related
+negative and mixed findings across calibration, anomaly detection, and sim-to-real transfer,
+exactly as measured, with no claim extending beyond what a file under this project's
+\texttt{outputs/} directory actually shows.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Maritime domain awareness combines two complementary but incomplete sensors. SAR imagery can
+detect any radar-reflective object on the water's surface, independent of cooperation from the
+vessel itself, but carries no identity information and is sparse in time. AIS broadcasts give
+rich identity, course, and speed information, but only from vessels that are transmitting ---
+by choice, by regulation, or by equipment failure. Combining the two can surface a SAR
+detection with no corresponding AIS broadcast: not evidence of wrongdoing, simply an
+observation that deserves a human look. We enforce this distinction throughout this paper and
+in the underlying codebase: an AIS-unmatched detection is never called a ``dark vessel,'' and
+an anomaly score is never presented as a verdict (Section~\ref{sec:ethics}).
+
+This paper documents MARLIN, a SAR--AIS fusion framework built and evaluated end to end: SAR
+vessel detection (Module A), AIS cleaning and interpolation (Module B), a three-method
+association engine (Module C, the project's primary contribution), and anomaly-intelligence
+scoring for review priority (Module D). What distinguishes this report from a typical system
+paper is the discipline we impose on ourselves in reporting it: every number below traces to a
+specific file under \texttt{outputs/} or \texttt{configs/} in the project repository, produced
+by a real, reproducible run from a versioned YAML configuration and a fixed random seed. Where
+a result is negative, mixed, or contradicts an earlier hypothesis --- and several of our central
+results are exactly that --- we report it as measured rather than omit, soften, or re-tune it
+to look better. We believe this discipline is itself a contribution: association and
+anomaly-detection papers in this space are easy to over-claim in, given how readily a
+simulation-based benchmark can be tuned to produce a flattering number, and how easy it is to
+let a training-time metric stand in for real-world performance without ever checking whether it
+transfers.
+
+Our central methodological finding is that the single biggest lever on association quality in
+our benchmark is not the sophistication of the per-pair cost function but the \emph{global}
+nature of the assignment step: solving one bipartite matching problem over the whole scene
+(via the Hungarian algorithm) rather than assigning each SAR detection independently to its
+nearest AIS track. Once that lever is pulled, two further refinements we expected to matter ---
+dead-reckoning motion compensation and Mahalanobis-distance uncertainty weighting --- show no
+statistically significant benefit in our ablations. We also report the project's most
+consequential negative finding: a real, CPU-trained YOLO detector that looks respectable by its
+own training-time validation metric (mAP50 $=0.487$) performs close to randomly when scored at
+the scene level against real geo-referenced labels (AP $=0.00045$), and this failure is severe
+enough to invert our best controlled finding about assignment strategy once real detections
+replace simulated ones in the loop.
+
+\textbf{Contributions.} (1) A three-method, pluggable association engine
+(\texttt{marlin.fusion.associator\_base.\allowbreak Associator}) sharing one interface,
+evaluated with a controlled ablation design that isolates motion compensation, time-gating,
+assignment strategy, and uncertainty modeling as four independent factors. (2) A real, trained
+SAR vessel detector evaluated not only at training time but at real-scene, geo-referenced
+scoring, with the resulting sim-to-real gap quantified and shown to reverse a
+controlled-benchmark conclusion. (3) A five-category anomaly-intelligence module with a
+wording policy enforced as a data-model invariant rather than only a prose convention,
+evaluated with injected synthetic anomalies and an AIS-only-vs-SAR+AIS ablation that produces a
+counter-intuitive, honestly reported result (Section~\ref{sec:anomaly-eval}). (4) A full
+accounting, in Section~\ref{sec:limitations}, of what this evaluation does and does not
+establish --- most importantly, that every statistically powered result in this paper is
+simulation-based, with one real-AIS data point reported as exactly that and no more.
+
+\section{Related Work}
+\label{sec:related_work}
+
+SAR-based ship detection is an established research area. Classical approaches use
+constant-false-alarm-rate (CFAR) family detectors, which threshold a target pixel against the
+statistics of a local background window and remain a standard baseline for low-contrast
+maritime targets \citep{crisp2004state}. More recent work applies learned object detectors,
+including YOLO-family single-shot detectors \citep{jocher2023yolo}, fine-tuned for the small,
+low-contrast, often wake-obscured signatures vessels present in SAR imagery. xView3-SAR
+\citep{paolo2022xview3} is a public benchmark pairing Sentinel-1 SAR imagery with vessel
+labels specifically to support SAR--AIS fusion research of the kind this paper describes, and
+is the only real-imagery source used throughout this project.
+
+SAR--AIS association is fundamentally a data-association problem: given two noisy, partially
+overlapping observation sets, decide which pairs correspond to the same physical object. We use
+the Hungarian algorithm \citep{kuhn1955hungarian} to solve this as a single global bipartite
+assignment with an explicit rejection cost, rather than resolving each candidate pair
+independently; Section~\ref{sec:ablation-results} shows this single design choice dominates
+every other factor we tested. For the anomaly-intelligence module, we draw on three standard
+unsupervised anomaly-detection techniques --- Isolation Forest \citep{liu2008isolation} for
+per-class loitering detection, DBSCAN \citep{ester1996density} for route-cluster noise
+estimation, and Local Outlier Factor \citep{breunig2000lof} as a cross-check on robust
+speed-anomaly scoring --- and calibrate Module C's match confidence with Platt scaling
+\citep{platt1999probabilistic}. This report does not attempt a comprehensive literature survey
+of maritime domain awareness; it documents one project's concrete implementation and its
+honestly measured, traceable results.
+
+\section{System Architecture and Method}
+\label{sec:method}
+
+MARLIN is organized into four modules behind shared, strongly typed schemas (pydantic models,
+never bare dictionaries, passed across every module boundary), orchestrated end to end by
+\texttt{marlin.pipeline.orchestrator}.
+
+\subsection{Module A --- SAR Vessel Detection}
+\label{sec:module-a}
+
+Two detectors are implemented against a common \texttt{Detector} interface: a classical CFAR
+baseline (\texttt{marlin.sar.cfar}) and a fine-tuned YOLO detector
+(\texttt{marlin.sar.yolo\_detector}) trained on real xView3 imagery. Scenes are tiled at
+1024\,px with 10\% overlap; inference runs at 832\,px per tile.
+\texttt{marlin.sar.detect.detect\_scene} performs tiled inference across a whole scene, merges
+near-duplicate detections produced by overlapping tiles via IoU-based non-maximum suppression,
+and geo-references every surviving detection to longitude/latitude using the scene's own
+projected coordinate reference system.
+
+\subsection{Module B --- AIS Processing}
+\label{sec:module-b}
+
+Raw AIS messages are cleaned (\texttt{marlin.ais.cleaning.clean\_messages}: invalid positions
+and duplicates dropped, timestamps sorted, speed outliers filtered against each point's last
+\emph{kept} predecessor rather than its raw chronological predecessor) and grouped into
+per-MMSI tracks (\texttt{marlin.ais.tracks.build\_tracks}). Position interpolation
+(\texttt{marlin.ais.interpolate.\allowbreak interpolate\_position}) always returns both a \texttt{method}
+(exact, linear, or extrapolation) and an \texttt{uncertainty\_m}: an interpolated AIS position
+is a structural guarantee, never presented downstream as if it were ground truth.
+
+\subsection{Module C --- Association Engine (Primary Contribution)}
+\label{sec:module-c}
+
+Three pluggable association methods share one interface
+(\texttt{marlin.fusion.associator\_base.\allowbreak Associator}), deliberately operating on
+normalized \texttt{SarObservation}/\texttt{AisObservation} schemas (geometry projected into a
+local azimuthal-equidistant metric plane) rather than the raw detection/track schemas Module A
+and B emit, so that the association-method comparison in Section~\ref{sec:ablation-results} is
+not confounded by schema-level differences.
+
+\textbf{Method 1 --- \texttt{FixedRadiusAssociator}.} No motion model: a raw distance-plus-time
+gate around each detection's raw position, resolved by either independent nearest-neighbour
+matching or greedy one-to-one assignment. This is a deliberately weaker baseline representing
+the simplest plausible association rule.
+
+\textbf{Method 2 --- \texttt{SpatioTemporalAssociator}.} Adds dead-reckoning motion compensation:
+each AIS track's position is projected forward (or backward) to the detection's acquisition
+time before gating, using a $k$-d-tree-indexed search region that grows with both the elapsed
+time offset and the track's reported speed. Assignment remains independent nearest-neighbour. A
+\texttt{spatial\_only} toggle disables the time-gating term for the spatial-only-vs-spatiotemporal
+ablation (A2, Section~\ref{sec:ablation-results}).
+
+\textbf{Method 3 --- \texttt{UncertaintyAwareAssociator}.} Combines four normalized cost terms
+into one scalar cost per candidate pair,
+\begin{equation}
+S = w_d \cdot D + w_t \cdot T + w_v \cdot V + w_c \cdot C,
+\label{eq:cost}
+\end{equation}
+where $D$ is a Mahalanobis distance computed from the combined SAR and AIS positional
+uncertainty (currently treated as isotropic; see Section~\ref{sec:limitations}), $T$ is a
+saturating function of the time offset between the SAR acquisition instant and the AIS fix, $V$
+is a velocity/course-consistency term, and $C$ is a class-compatibility term between the
+detection's (if available) vessel-class hypothesis and the AIS track's declared type. Any term
+that is unavailable for a given pair (e.g.\ no declared vessel type) is dropped and the
+remaining weights renormalized for that pair, rather than penalizing the pair with a default
+value. The resulting $n \times m$ cost matrix is solved as a single global assignment via the
+augmented bipartite-matching-with-rejection formulation (an explicit ``unmatched'' column/row
+per detection and track, each carrying the calibrated unmatched-cost threshold), solved with
+\texttt{scipy.optimize.linear\_sum\_assignment}. Match confidence is calibrated by Platt scaling
+on the resulting cost (Section~\ref{sec:exp-setup}), and a margin-based rule flags a match as
+\emph{ambiguous} when a pair's cost is close to its next-best alternative's. Every unmatched
+detection is assigned one of four explicit \texttt{unmatched\_reason} values ---
+\texttt{association\_failure}, \texttt{non\_vessel}, \texttt{no\_ais\_available}, or
+\texttt{uncertain} --- never a bare ``no match.'' \texttt{non\_vessel} is a value Module C never
+sets itself, since it has no detection-level vessel/non-vessel classification of its own to base
+that judgment on.
+
+A fourth method, \texttt{JPDAAssociator} (joint probabilistic data association, which would
+handle many-to-many ambiguity more rigorously than the augmented-assignment formulation above),
+is an intentionally unimplemented stretch goal that raises \texttt{NotImplementedError}: named
+here as a real, open gap rather than silently dropped.
+
+\subsection{Module D --- Anomaly Intelligence}
+\label{sec:module-d}
+
+Five categories score \emph{review priority}, never a verdict of wrongdoing: AIS-unmatched
+observation scoring (built from Module C's unmatched output and its evidence), unusual loitering
+(\texttt{IsolationForest} fit per declared \texttt{VesselClass}, with a dwell-time $z$-score
+fallback for classes too small to fit a model), route deviation (dead-reckoning prediction error
+blended with DBSCAN route-cluster noise), speed anomaly (a robust median-absolute-deviation
+$z$-score cross-checked by \texttt{LocalOutlierFactor}), and transmission-gap discontinuity
+(per-track self-baseline statistics on inter-message gaps). The module's terminology policy is
+enforced structurally rather than only by convention: \texttt{marlin.anomaly.wording} defines a
+pydantic validator on every \texttt{AnomalyRecord.evidence} field that raises on any of a fixed
+list of forbidden phrases (\emph{illegal}, \emph{suspicious vessel}, \emph{dark vessel},
+\emph{criminal}, \emph{smuggl*}, \emph{wrongdoing}, \emph{unlawful}) --- a record cannot be
+constructed with that language in its own evidence field, independent of whether anyone
+remembers to check for it in review.
+
+\subsection{End-to-End Pipeline and Visualization}
+\label{sec:pipeline}
+
+\texttt{marlin.pipeline.orchestrator} wires Modules A--D into one run, invoked by either
+\texttt{marlin run} (against a real scene) or \texttt{marlin demo} (against a simulated
+scenario). Each run writes \texttt{detections.geojson}, \texttt{associations.csv},
+\texttt{unmatched.csv}, \texttt{anomalies.\{csv,geojson\}}, a \texttt{run\_summary.json}, a copy
+of the exact configuration that produced it, and a self-contained interactive
+\texttt{map.html} (\texttt{marlin.viz.map\_builder}, built on \texttt{folium}) with toggleable
+detection/track/association/anomaly layers, an embedded anomaly table, and the literal label
+``review priority, not a finding of wrongdoing'' on every anomaly popup and the table header.
+Figure~\ref{fig:map-ui} shows this interface on a real scene, with the \texttt{speed\_anomaly}
+layer toggled on.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.72\linewidth]{figures/map_ui_speed_anomaly.jpg}
+\caption{The MARLIN interactive map (\texttt{map.html}) over real scene
+\texttt{0791adb6b1cef4f1t}, with the \texttt{speed\_anomaly} layer toggled on: SAR detections,
+AIS tracks, associations, a legend, and the embedded anomaly table are all visible alongside the
+red anomaly markers.}
+\label{fig:map-ui}
+\end{figure*}
+
+\section{Experimental Setup}
+\label{sec:exp-setup}
+
+\textbf{Data.} We use the official xView3-SAR ``tiny set'': 5 real TRAIN scenes
+(\texttt{05bc615a9b0e1159t}, \texttt{2899cfb18883251bt}, \texttt{72dba3e82f782f67t},
+\texttt{cbe4ad26fe73f118t}, \texttt{e98ca5aba8849b06t}), 2 real VALIDATION scenes
+(\texttt{590dd08f71056cacv}, \texttt{b1844cde847a3942v}), and labels-only TEST-split rows
+(\texttt{data/public.csv}) with no downloaded raster imagery for those scene IDs in this
+project. The official train/validation/test split is read directly from the published label
+files and is never reconstructed, re-sampled, or tuned against.
+
+\textbf{No real AIS feed exists for most of this project's scenes.} Every AIS track used in
+the calibration, ablation, and anomaly-evaluation experiments below (Sections
+\ref{sec:ablation-results}--\ref{sec:anomaly-eval}) is synthetic, generated by
+\texttt{marlin.fusion.simulate.generate\_scenario} around real xView3 vessel positions across
+five named presets: \texttt{sparse\_easy}, \texttt{sparse\_hard}, \texttt{dense\_easy},
+\texttt{dense\_hard}, and \texttt{time\_offset\_stress}. Section~\ref{sec:real-ais} reports the
+one exception: a real historical AIS feed obtained for a single scene.
+
+\textbf{Calibration.} Method 3's four cost weights (Equation~\ref{eq:cost}) are fit by logistic
+regression on simulated scenarios generated over the 5 real TRAIN scenes (67{,}440 labeled
+candidate pairs, 2{,}612 positive), with the unmatched-cost threshold and Platt-scaling
+confidence calibration chosen on the 2 real VALIDATION scenes --- never on TEST
+(\texttt{configs/calibrate\_fusion\_weights.yaml},
+\texttt{scripts/calibrate\_fusion\_weights.py}). The resulting fitted weights
+(\texttt{configs/weights.yaml}) are $w_d = 0.00456$, $w_t = 0.98633$, $w_v = 0.00456$,
+$w_c = 0.00456$, with unmatched-cost threshold $1.0$.
+
+\textbf{Ablations.} \texttt{scripts/run\_ablations.py} runs all 5 simulator presets, 5 seeds
+each, against the 3 real xView3 TEST-split scenes that have labels
+(\texttt{8e8df9a7440c1243p}, \texttt{6ce1fd3a685dfb98p}, \texttt{e0014d3f663cb473p}), producing
+four paired comparisons that isolate one factor at a time while holding every other factor
+fixed between the two compared variants: A1 (no motion model vs.\ motion compensation,
+independent assignment both sides), A2 (spatial-only vs.\ full spatiotemporal gating), A3
+(independent nearest-neighbour vs.\ global Hungarian assignment), and A4 (Mahalanobis
+uncertainty term on vs.\ off, given global assignment). Significance is assessed by a 95\%
+bootstrap confidence interval on the mean per-scenario $F_1$ difference.
+
+\textbf{Anomaly evaluation.} \texttt{scripts/\allowbreak run\_anomaly\_eval.py}, driven by
+\texttt{configs/\allowbreak run\_anomaly\_eval.yaml}, runs against 2 real TRAIN-split scenes under the
+\texttt{dense\_easy} preset, injecting labeled synthetic anomalies at a base rate of
+approximately 30\% split across the four injectable categories, and scores PR-AUC,
+precision@K, and event-level recall per category against the injected ground truth.
+
+\textbf{Detector training.} The YOLO detector (\texttt{configs/detector\_yolo.yaml}) is trained
+on the 5 real TRAIN scenes for 60 epochs on a CPU-only machine (Intel Core i7-7600U, no GPU),
+batch size 4 (reduced from 8 after an out-of-memory kill at epoch 16), at 832\,px inference
+size.
+
+\textbf{Real-detector and real-detection-ablation evaluation.} The trained detector's real
+output is scored against the 2 real VALIDATION scenes --- the only scenes in this project with
+both real imagery and real labels available locally --- using an xView3-style approximate
+scorer (\texttt{marlin.sar.metrics\_xview3}): geo-referenced detections matched against real
+labels at a 200\,m match distance, with precision/recall/$F_1$/AP swept over confidence
+threshold. \texttt{scripts/run\_real\_detection\_ablations.py} then re-runs ablations A1 and A3
+with the simulator's synthetic detections replaced by the trained detector's real output,
+substituted onto the simulated scenario's ground truth via nearest-position matching
+(\texttt{marlin.eval.real\_detections}).
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Calibrated Association (Simulated)}
+
+On the 2 real VALIDATION scenes, Method 3 with its fitted weights achieves precision $=0.533$,
+recall $=0.578$, $F_1 = 0.552$ (\texttt{configs/weights.yaml}). This number is
+\textbf{simulation-based}: simulated AIS over real SAR ground-truth vessel positions, not a
+real-world validated association accuracy.
+
+\subsection{Ablation Study (Simulated Detections)}
+\label{sec:ablation-results}
+
+Table~\ref{tab:ablations} and Figure~\ref{fig:ablation-bars} summarize the four controlled
+ablations (\texttt{outputs/ablations\_v1/summary.md}).
+
+\begin{table*}[t]
+\centering
+\caption{Ablation study over simulated SAR--AIS scenarios on 3 real xView3 TEST-split scenes, 5
+simulator presets, 5 seeds each. Mean per-scenario $F_1$ difference (A $-$ B) with 95\%
+bootstrap confidence interval. ``Sig.'' means the interval excludes zero.}
+\label{tab:ablations}
+\small
+\begin{tabular}{p{0.26\linewidth}rp{0.16\linewidth}cp{0.32\linewidth}}
+\toprule
+Ablation & Mean $\Delta F_1$ & 95\% CI & Sig.\ & Interpretation \\
+\midrule
+A1: fixed-radius vs.\ spatiotemporal & $+0.0102$ & $[-0.0033, 0.0224]$ & No &
+  motion compensation alone does not clearly help \\[0.3em]
+A2: spatial-only vs.\ spatiotemporal & $-0.0058$ & $[-0.0101, -0.0020]$ & Yes &
+  adding time-gating helps, modestly \\[0.3em]
+A3: independent-NN vs.\ global assignment & $-0.0724$ & $[-0.0924, -0.0534]$ & Yes &
+  \textbf{largest measured effect} \\[0.3em]
+A4: without vs.\ with Mahalanobis uncertainty & $-0.0086$ & $[-0.0185, 0.0014]$ & No &
+  no significant effect once A3 is fixed \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.6\linewidth]{figures/ablation_bars.png}
+\caption{Mean $F_1$ difference with 95\% bootstrap confidence-interval error bars for ablations
+A1--A4. Only A2 and A3 exclude zero; A3's effect is roughly an order of magnitude larger than
+any other factor tested.}
+\label{fig:ablation-bars}
+\end{figure*}
+
+The single largest measured effect, by nearly an order of magnitude, is A3: replacing
+independent nearest-neighbour matching with one global Hungarian assignment over the whole
+scene. This is a purely combinatorial change to how candidate pairs already computed by the
+same cost function are resolved into a final matching; it requires no additional sensor
+information and no additional modeling assumption, yet dominates every other factor we tested,
+including the Mahalanobis-distance uncertainty term that motivated Method 3's own design (A4,
+not significant). Motion compensation alone (A1) shows no significant benefit over a
+motion-naive fixed-radius gate; only once time is also used to \emph{restrict} the gate, not
+just to compensate position (A2), does a significant, if modest, effect appear.
+
+\subsection{Density and Timing-Offset Sensitivity}
+
+Figure~\ref{fig:sweeps} shows two sensitivity sweeps over the same ablation infrastructure: a
+vessel-density multiplier (1.0$\times$--4.0$\times$ the base count) and an AIS timing-offset
+noise sweep (5\,s--600\,s). Both show the expected monotonic $F_1$ decline as the association
+problem is made harder --- denser vessel fields create more contending candidates per gate, and
+larger timing offsets degrade the quality of the dead-reckoned position each candidate is
+matched against. No point in either sweep reverses the sign of A1's null motion-compensation
+result or A3's dominant global-assignment effect.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.46\linewidth]{figures/f1_vs_density.png}
+\hfill
+\includegraphics[width=0.46\linewidth]{figures/f1_vs_time_offset.png}
+\caption{Left: association $F_1$ vs.\ vessel-density multiplier, declining from
+$\approx 0.97$ to $\approx 0.91$. Right: association $F_1$ vs.\ AIS timing-offset noise,
+declining from $\approx 0.97$ to $\approx 0.37$.}
+\label{fig:sweeps}
+\end{figure*}
+
+\subsection{Confidence Calibration}
+\label{sec:calibration}
+
+Method 3's calibrated confidence is badly miscalibrated on the TEST-split ablation scenes:
+expected calibration error (ECE) $\approx 0.58$ (Figure~\ref{fig:reliability}). True matches'
+mean predicted confidence ($\approx 0.05$) is far below their empirical accuracy
+($\approx 0.63$) --- the model is systematically \emph{under}-confident on its own correct
+matches. The most plausible cause, which we do not fix in this report, is that the
+Platt-scaling fit (\texttt{fit\_confidence\_calibration}) was performed on cost values from the
+2 real VALIDATION scenes, and that fit does not transfer to the different cost distribution
+produced by the 3 real TEST scenes. This result is reported as measured, not adjusted to look
+better: a downstream user who treats Method 3's confidence as a calibrated probability, rather
+than only a ranking signal, should not trust it without a scene-specific refit.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/reliability_diagram.png}
+\caption{Reliability diagram on the TEST-split ablation scenes: predicted confidence
+($\approx 0.05$ mean, for true matches) is far below empirical accuracy ($\approx 0.63$),
+giving ECE $\approx 0.58$.}
+\label{fig:reliability}
+\end{figure}
+
+\subsection{Real Detector Evaluation}
+\label{sec:real-detector}
+
+Training finished for real across all 60 configured epochs, spanning one out-of-memory kill and
+one machine reboot. The best checkpoint by training-time mAP50 across the full resume chain
+(\texttt{outputs/detector\_yolo\_v1/\allowbreak train\_resumed/\allowbreak weights/best.pt}) achieves
+\textbf{mAP50 $= 0.487$} at tile-level, training-time validation.
+
+Scored instead at the scene level against the 2 real VALIDATION scenes --- geo-referenced
+detections matched against real labels at 200\,m, per
+Section~\ref{sec:exp-setup} --- real performance is dramatically lower: \textbf{AP $=
+0.00045$}, best $F_1 = 0.0097$ at confidence threshold 0.3 (105 detections, only 5 matched
+against 926 real vessel labels across both scenes; \texttt{outputs/detector\_yolo\_v1/metrics.json}).
+\textbf{This is a severe negative finding, reported exactly as measured, not softened.} A
+small but nonzero match count (5, not 0) rules out a wholesale geo-referencing bug; the far
+more plausible explanation is a genuine train/eval generalization gap. Training-time mAP50 is
+computed on a curated, class-balanced held-out \emph{tile} validation set, while real-scene
+scoring runs full-scene tiled inference --- hundreds of tiles per scene, overwhelmingly empty
+ocean --- and scores at real-world geographic distance against every real label: a much harder,
+more realistic test that a detector trained under severe compute constraints (CPU-only, 5
+training scenes, 60 epochs, batch size 4) simply does not pass.
+
+\subsection{Real-Detection Ablation Re-run: A Sim-to-Real Reversal}
+\label{sec:real-ablation}
+
+Table~\ref{tab:real-ablation} re-runs ablations A1 and A3 with the simulator's synthetic
+detections replaced by the trained detector's real output
+(\texttt{outputs/real\_detection\_ablations\_v1/\allowbreak summary.md}). This necessarily uses the 2 real
+VALIDATION scenes rather than Section~\ref{sec:ablation-results}'s TEST-split scenes, since no
+real imagery exists locally for the TEST-split scene IDs.
+
+\begin{table*}[t]
+\centering
+\caption{Ablations A1 and A3 re-run with real (not simulated) detections substituted into the
+simulated scenario's ground truth. A3's sign \emph{reverses} relative to the simulated-detection
+result in Table~\ref{tab:ablations}.}
+\label{tab:real-ablation}
+\small
+\begin{tabular}{p{0.26\linewidth}rp{0.16\linewidth}cp{0.32\linewidth}}
+\toprule
+Ablation & Mean $\Delta F_1$ & 95\% CI & Sig.\ & vs.\ simulated-detection result \\
+\midrule
+A1: fixed-radius vs.\ spatiotemporal & $0.0000$ & $[0.0000, 0.0000]$ & No & consistent \\[0.3em]
+A3: independent-NN vs.\ global assignment & $+0.0030$ & $[0.0002, 0.0064]$ & Yes &
+  \textbf{opposite sign} (was $-0.0724$) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Every variant's absolute $F_1$ here is near floor (0.013--0.016, against the
+simulated-detection ablations' 0.3--0.6 range): the real detector's own precision/recall is now
+the dominant bottleneck, not the association method, exactly as Section~\ref{sec:real-detector}
+would predict. Per-variant precision diverges sharply:
+\texttt{uncertainty\_aware\_no\_uncertainty}'s precision collapses to $0.0999$, against
+\texttt{fixed\_radius}/\texttt{spatiotemporal}'s $\approx 0.48$--$0.50$. A plausible mechanism is
+that global assignment, forced to pair as many detections as the augmented cost matrix permits,
+is forced into more wrong matches among a pool of mostly-false-positive real detections, while
+independent nearest-neighbour matching remains free to leave an ambiguous detection unmatched
+rather than force a pairing. \textbf{This means Section~\ref{sec:ablation-results}'s clean,
+simulated-detection conclusion about global assignment does not straightforwardly transfer to
+this project's current, poorly performing real detector} --- an honest sim-to-real gap, reported
+as such rather than papered over.
+
+\subsection{Anomaly-Intelligence Evaluation}
+\label{sec:anomaly-eval}
+
+\texttt{scripts/run\_anomaly\_eval.py} ran against 2 real xView3 TRAIN-split scenes under the
+\texttt{dense\_easy} preset (181 simulated AIS tracks, 29 AIS-unmatched detections), injecting
+$\approx 13$ labeled synthetic anomalies per injectable category ($\approx 7\%$ base rate) and
+scoring all five categories (Table~\ref{tab:anomaly};
+\texttt{outputs/anomaly\_eval\_v1/results.json}).
+
+\begin{table}[t]
+\centering
+\caption{Anomaly-category evaluation against injected synthetic anomalies. P@K is
+precision@K; Recall is event-level recall; $n$ is the number of injected events.
+Random-baseline PR-AUC at this base rate is $\approx 0.07$.}
+\label{tab:anomaly}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Category & PR-AUC & P@K & Recall & $n$ \\
+\midrule
+Loitering & 0.338 & 0.500 & 0.231 & 13 \\
+Route deviation & 0.193 & 0.238 & 0.545 & 11 \\
+Speed anomaly & 0.535 & 0.565 & 1.000 & 13 \\
+Transmission gap & 0.162 & 0.125 & 1.000 & 13 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Every category beats the $\approx 0.07$ random-baseline PR-AUC, but by very different margins
+--- a \textbf{mixed result, reported honestly, not re-tuned to look nicer}. Speed anomaly is the
+strongest detector (PR-AUC $0.535$, perfect recall): a large, instantaneous, unambiguous signal
+against a robust $z$-score. Loitering and route deviation score markedly worse, despite each
+having a dedicated passing unit test; the difference is the \emph{shape} of the injected
+anomaly. The unit tests inject a track that loiters for its entire duration, while the
+evaluation's synthetic injector perturbs only a short window (8 of $\approx 13$ points) within
+an otherwise normally moving track. \texttt{dwell\_time\_s\_within\_radius} is computed against
+the \emph{whole track's} centroid, not a sliding window, so a brief loitering episode inside a
+longer transit does not reliably pull the global dwell-time feature far from a normal track's
+value --- a real, understood limitation of the current global, non-windowed feature design, not
+a bug (Section~\ref{sec:future-work}). Transmission-gap's PR-AUC (0.162) is the weakest despite
+perfect event-level recall: every injected gap is correctly flagged, but so are many other
+tracks, because the simulator's own \texttt{gap\_probability}$=0.1$ already creates natural AIS
+gaps unrelated to the injection; the detector is not wrong to flag these, but precision@K is
+diluted by gaps the simulator itself introduces rather than by a broken detector.
+
+\textbf{AIS-only vs.\ SAR+AIS evidence.} Of 29 AIS-unmatched detections, withholding Module C's
+reason/margin evidence from category-1 scoring (an \texttt{ais\_only} ablation) flags
+\textbf{20 more} detections as \texttt{review\_recommended} than scoring with the real
+association evidence. The richer SAR+AIS evidence makes category-1 scoring \emph{more
+conservative}, not more sensitive --- the opposite of what might be assumed without checking.
+This synthetic setup can only show that the evidence \emph{changes} the flag, never that it
+makes the flag \emph{more correct}, since no independent review-worthiness ground truth exists
+here; we report the direction of the effect and no stronger claim.
+
+All results in this subsection are \textbf{simulation-based}: they measure whether each
+detector recovers an anomaly the simulator planted, never real-world anomaly-detection
+performance.
+
+\subsection{System Performance and a Real-AIS Data Point}
+\label{sec:real-ais}
+
+\texttt{marlin demo} under the \texttt{dense\_hard} preset against real scene
+\texttt{0791adb6b1cef4f1t} produced 108 real SAR detections, 67 AIS tracks, 41 matched / 13
+ambiguous / 54 unmatched, and 322 anomaly records across all five categories
+(\texttt{outputs/demo\_dense\_hard/\allowbreak run\_summary.json}). The resulting \texttt{map.html}
+(Figure~\ref{fig:map-ui}) was opened in a browser and manually verified layer by layer; one real
+bug was found and fixed during this verification, where the static legend overlay and the
+Leaflet layer-control checkboxes both defaulted to the map's top-right corner, so the legend
+silently absorbed clicks meant for the checkboxes beneath it. Real detector inference is this
+pipeline's dominant cost on the CPU-only evaluation machine: full-scene tiled inference took on
+the order of 15--20 minutes per scene in the real evaluation runs behind
+Sections~\ref{sec:real-detector}--\ref{sec:real-ablation}, a practical constraint for any
+time-sensitive deployment as currently built.
+
+After all of this report's main (simulation-based) evaluations, we obtained real historical
+AIS data for one scene --- \texttt{72dba3e82f782f67t} (North Sea, real acquisition
+2020-07-18T17:18:39Z) --- via a free data order from Norway's Kystverket Historic AIS portal:
+1.2M+ raw per-vessel messages, 349 real vessels. \texttt{marlin run} was executed end to end
+against this real feed and the real trained detector, windowed to $\pm 1$ hour around the
+scene's acquisition instant (110{,}421 messages, 241 vessels; Figure~\ref{fig:real-ais-map}).
+The result: 42 real SAR detections (all low-confidence, 0.25--0.51), 241 real AIS tracks,
+\textbf{1 matched, 0 ambiguous, 41 unmatched} (\texttt{association\_failure}$=19$,
+\texttt{non\_vessel}$=11$, \texttt{no\_ais\_available}$=10$, \texttt{uncertain}$=1$); mean
+anomaly scores were \texttt{transmission\_gap}$=0.89$, \texttt{speed\_anomaly}$=0.59$,
+\texttt{loitering}$=0.37$, \texttt{route\_deviation}$=0.01$.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.72\linewidth]{figures/real_ais_run_map.jpg}
+\caption{The real-AIS pipeline run over the North Sea near Stavanger, Norway: real vessel
+tracks (blue) and real SAR detections (red) from the single scene with a real AIS feed.}
+\label{fig:real-ais-map}
+\end{figure*}
+
+This is this project's first non-simulated AIS data point, not a statistically powered
+real-world validation of Module C: one real match from 42 real detections is consistent with,
+not independent confirmation of, the detector's already-documented real-scene generalization
+gap (Section~\ref{sec:real-detector}, AP$=0.00045$) --- most of these 42 detections are
+themselves plausible false positives rather than real vessels an AIS track could ever match. The
+simulated-AIS calibration above remains this project's \emph{only} statistically powered
+association benchmark; this one scene narrows, but does not close, the ``no real AIS feed''
+limitation discussed next.
+
+\section{Hypotheses and Verdicts}
+\label{sec:hypotheses}
+
+Table~\ref{tab:hypotheses} summarizes every hypothesis this project set out to test, each
+verdict traced to the specific result above that decides it.
+
+\begin{table*}[t]
+\centering
+\caption{Pre-registered hypotheses and their verdicts, each traced to a result in
+Section~\ref{sec:results}.}
+\label{tab:hypotheses}
+\footnotesize
+\begin{tabular}{p{0.03\linewidth}p{0.35\linewidth}p{0.20\linewidth}p{0.34\linewidth}}
+\toprule
+\# & Hypothesis & Verdict & Evidence \\
+\midrule
+H1 & Motion compensation beats no motion model & \textbf{Not supported} &
+  A1: $+0.0102$, CI crosses 0 (\S\ref{sec:ablation-results}) \\
+H2 & Time-gating beats spatial-only gating & \textbf{Supported} &
+  A2: $-0.0058$, significant (\S\ref{sec:ablation-results}) \\
+H3 & Global assignment beats independent NN & \textbf{Supported, but does not transfer} &
+  A3: $-0.0724$ (\S\ref{sec:ablation-results}); reversed to $+0.0030$ on real detections
+  (\S\ref{sec:real-ablation}) \\
+H4 & Mahalanobis uncertainty beats plain Euclidean distance & \textbf{Not supported} &
+  A4: $-0.0086$, CI crosses 0 (\S\ref{sec:ablation-results}) \\
+H5 & Anomaly intelligence recovers injected anomalies in all 5 categories & \textbf{Mixed} &
+  Speed anomaly strong; loitering/route-deviation/transmission-gap weaker, each with a
+  diagnosed mechanism (\S\ref{sec:anomaly-eval}) \\
+H6 & SAR+AIS evidence changes AIS-unmatched review flags vs.\ AIS-only & \textbf{Supported,
+  opposite direction to assumed} & Richer evidence flagged 20 \emph{fewer} detections for
+  review, not more (\S\ref{sec:anomaly-eval}) \\
+H7 & The trained YOLO detector achieves usable real-scene performance & \textbf{Not supported}
+  & AP$=0.00045$ vs.\ mAP50$=0.487$ at training time (\S\ref{sec:real-detector}) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Limitations}
+\label{sec:limitations}
+
+\begin{itemize}
+\item \textbf{Only one scene has real AIS data, and it produced only one real association
+  match.} Section~\ref{sec:real-ais}'s Kystverket integration narrows, but does not close, the
+  ``no real AIS feed'' gap: every statistically powered evaluation in this paper (calibration,
+  ablations, anomaly evaluation) remains synthetic AIS generated around real xView3 vessel
+  positions. A single real scene with one real match is a real data point, not a validated
+  association-accuracy measurement.
+\item \textbf{Real TEST-split scenes have no local imagery.} Only the 5 TRAIN and 2 VALIDATION
+  scenes have downloaded raster imagery locally; the real-detection ablation re-run
+  (Section~\ref{sec:real-ablation}) therefore had to substitute the VALIDATION scenes for the
+  original TEST-split scenes used by the simulated-detection ablations --- a genuine deviation
+  from a strict apples-to-apples comparison, stated here rather than hidden.
+\item \textbf{The trained detector does not generalize from training-time tile validation to
+  real-scene scoring} (Section~\ref{sec:real-detector}): mAP50 $=0.487$ at training time vs.\
+  AP $=0.00045$ at real-scene evaluation --- this paper's clearest and most consequential
+  negative finding, plausibly driven by this project's severe compute constraints (CPU-only, 5
+  training scenes, 60 epochs, batch size 4) rather than a methodology bug, since a small nonzero
+  real match count rules out a wholesale geo-referencing failure.
+\item \textbf{Confidence calibration does not transfer across scene sets}
+  (Section~\ref{sec:calibration}): ECE $\approx 0.58$ on the TEST-split ablation scenes despite
+  a clean calibration fit on the VALIDATION scenes.
+\item \textbf{The loitering and route-deviation anomaly features are not windowed}
+  (Section~\ref{sec:anomaly-eval}): a brief anomalous episode within a longer normal track is
+  diluted by whole-track feature aggregation.
+\item \textbf{CPU-only training and inference.} No GPU was available for this project; training
+  took over 5.5 hours for the final resume segment alone (60 epochs total, across 4 resume
+  segments after one out-of-memory kill and one machine reboot), and real-scene inference takes
+  15--20 minutes per scene --- both impractical for time-sensitive deployment as currently
+  built.
+\item \textbf{\texttt{JPDAAssociator} and \texttt{SequenceAnomalyDetector} are intentionally
+  unimplemented stretch-goal stubs} (both raise \texttt{NotImplementedError}), named here as
+  real, open gaps rather than silently dropped.
+\item \textbf{No external validation data source exists} (e.g.\ a public AIS-gap or
+  dark-fishing reference dataset) to check Module D's anomaly scores against any independent
+  notion of real-world review-worthiness; the H6 finding in Section~\ref{sec:anomaly-eval} can
+  only show that evidence changes the flag, never that it makes the flag more correct.
+\end{itemize}
+
+\section{Ethical Considerations}
+\label{sec:ethics}
+
+This project enforces its terminology discipline structurally, not only by convention
+(Section~\ref{sec:module-d}): \texttt{marlin.anomaly.wording.FORBIDDEN\_PHRASES} is checked by a
+pydantic validator on every \texttt{AnomalyRecord.evidence} field, and the literal string
+``review priority, not a finding of wrongdoing'' is embedded in every anomaly popup and the
+anomaly table header in \texttt{map.html} --- a design-level safeguard against this system's
+output being read, or presented, as an accusation. An AIS-unmatched observation is never called
+a ``dark vessel'' anywhere in this codebase; the four \texttt{unmatched\_reason} values are
+explicitly non-accusatory, and \texttt{non\_vessel} is a value Module C never sets itself, since
+it has no detection-level classification to base that judgment on.
+
+This matters in direct proportion to the real detection-quality problems documented in
+Sections~\ref{sec:real-detector} and~\ref{sec:limitations}: a detector with AP $= 0.00045$ on
+real scenes produces mostly false positives, and a maritime surveillance system whose outputs
+are both miscalibrated (Section~\ref{sec:calibration}) and poorly generalizing is exactly the
+kind of system where overstated confidence in its flags --- ``this is a dark vessel,'' ``this
+is suspicious'' --- could cause real harm if acted on without human review. The wording and
+review-priority framing in this project is not cosmetic; it is this paper's explicit
+acknowledgment that the underlying detector is not yet trustworthy enough for any single output
+to be treated as a finding.
+
+\section{Future Work}
+\label{sec:future-work}
+
+\begin{itemize}
+\item A windowed/sliding version of \texttt{dwell\_time\_s\_within\_radius} to recover the
+  loitering/route-deviation PR-AUC gap identified in Section~\ref{sec:anomaly-eval}.
+\item Real AIS for more scenes (further Kystverket orders, or an equivalent source for this
+  project's non-Norwegian scenes --- Section~\ref{sec:real-ais} covers only one of seven) and a
+  vectorized \texttt{score\_route\_deviation} (its pooled DBSCAN call over a full day of real
+  AIS was impractical on this project's hardware), to replace every simulation-based evaluation
+  in this paper with a real-world-validated one at real-world data volumes.
+\item Re-running calibration jointly across VALIDATION and TEST scenes, or per scene set, to
+  address the calibration-transfer gap in Section~\ref{sec:calibration}.
+\item Investigating the detector's real-scene generalization gap directly
+  (Section~\ref{sec:real-detector}) --- e.g.\ a confusion-matrix-level comparison of
+  training-tile vs.\ real-scene false positives, GPU-accelerated training over more
+  epochs/data, or a smaller model better suited to this project's 5-scene training set.
+\item Implementing \texttt{JPDAAssociator} (handling many-to-many association ambiguity more
+  rigorously than the current augmented-assignment formulation) and
+  \texttt{SequenceAnomalyDetector} (temporal-sequence anomaly modeling across a whole track
+  rather than per-point features), both already stubbed against the existing interfaces.
+\item An environmental-context calibration ablation (A5, currently unimplemented ---
+  \texttt{SarObservation}/\texttt{AisObservation} carry no wind/sea-state field today) to test
+  whether association accuracy degrades in rougher conditions.
+\item External validation against an independent review-worthiness signal, to test whether
+  Module D's anomaly scores correlate with anything beyond what this project's own simulator
+  planted.
+\end{itemize}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We built and evaluated MARLIN, a four-module SAR--AIS fusion framework, under a strict
+discipline of tracing every reported number to a real, reproducible run. The central
+methodological result is that global (Hungarian) assignment, not motion compensation or
+Mahalanobis-distance uncertainty weighting, is by far the dominant driver of association quality
+in our controlled, simulation-based benchmark --- and that this conclusion does not survive
+contact with our own real, CPU-trained detector's output, where it reverses sign entirely. Our
+anomaly-intelligence module shows genuinely mixed results across its five categories, each with
+a diagnosed and understood mechanism rather than an unexplained gap, and a single real-AIS data
+point narrows, without closing, this project's central limitation: that every statistically
+powered claim here is simulation-based. We regard this combination --- a real methodological
+contribution, a severe and well-characterized negative finding about sim-to-real transfer, and
+an explicit accounting of what remains unvalidated --- as a more useful contribution to this
+research area than a narrower report that only showed its best numbers.
+
+{
+\small
+\bibliographystyle{ieeenat_fullname}
+\bibliography{references}
+}
+
+\appendix
+\section{Reproducibility}
+\label{sec:appendix-repro}
+
+Every number in this paper is produced by a versioned YAML configuration and a fixed random
+seed, written to \texttt{outputs/<run\_id>/} alongside a copy of the configuration that produced
+it, per this project's standing engineering rules (\texttt{CLAUDE.md}). The commands below
+regenerate the results cited in each section, in dependency order.
+
+\begin{footnotesize}
+\begin{itemize}
+\setlength{\itemsep}{0.4em}
+\item Data: follow \texttt{scripts/download\_xview3\_subset.md} to populate \texttt{data/}
+  with the official xView3 tiny-set split (one-time, manual, since it fetches from an external
+  source).
+\item Train the detector (\S\ref{sec:exp-setup}; slow, CPU-only, hours): \\
+  \texttt{.venv/bin/python scripts/\allowbreak train\_detector.py \allowbreak
+  configs/detector\_yolo.yaml}
+\item Calibration (\S\ref{sec:exp-setup}, \texttt{configs/weights.yaml}): \\
+  \texttt{.venv/bin/python scripts/\allowbreak calibrate\_fusion\_weights.py \allowbreak
+  configs/calibrate\_fusion\_weights.yaml}
+\item Ablations (\S\ref{sec:ablation-results}, \texttt{outputs/ablations\_v1/}): \\
+  \texttt{.venv/bin/python scripts/\allowbreak run\_ablations.py \allowbreak
+  configs/run\_ablations.yaml}
+\item Anomaly evaluation (\S\ref{sec:anomaly-eval}, \texttt{outputs/anomaly\_eval\_v1/}): \\
+  \texttt{.venv/bin/python scripts/\allowbreak run\_anomaly\_eval.py \allowbreak
+  configs/\allowbreak run\_anomaly\_eval.yaml}
+\item Detector evaluation (\S\ref{sec:real-detector}, \texttt{outputs/detector\_yolo\_v1/\allowbreak metrics.json};
+  needs the trained weights from step 2): \\
+  \texttt{.venv/bin/python scripts/\allowbreak evaluate\_detector.py \allowbreak
+  configs/\allowbreak detector\_yolo.yaml \allowbreak <path to best.pt>}
+\item Real-detection ablation re-run (\S\ref{sec:real-ablation}, \texttt{outputs/real\_detection\_ablations\_v1/}): \\
+  \texttt{.venv/bin/python scripts/\allowbreak run\_real\_detection\_ablations.py \allowbreak
+  configs/\allowbreak run\_real\_detection\_ablations.yaml}
+\item End-to-end real-scene run (\S\ref{sec:real-ais}, \texttt{outputs/real\_ais\_run\_v1/};
+  needs a real AIS CSV windowed around the scene's acquisition time, e.g.\ from Kystverket's
+  HAIS portal): \\
+  \texttt{.venv/bin/marlin run --scene <scene\_id> \allowbreak --split <train|validation>
+  \allowbreak --ais <AIS CSV> \allowbreak --config configs/detector\_yolo.yaml \allowbreak
+  --weights <best.pt> --out outputs/real\_ais\_run\_v1}
+\end{itemize}
+\end{footnotesize}
+
+See the project \texttt{README.md}'s \texttt{\#\# Reproduce} section and \texttt{make reproduce}
+for the fast path (data already downloaded, detector already trained).
+
+\end{document}

@@ -149,6 +149,45 @@ Running log for MARLIN. Updated at the end of every task.
       scoped around (pooled DBSCAN over a full day's AIS messages). First
       real-AIS run of the whole pipeline — see Done below for real
       numbers.
+- [x] **P12 — Formal research paper**: `reports/paper/main.tex` (+ compiled
+      `reports/paper/main.pdf`, 11 pages), a LaTeX research-paper rewrite of
+      `reports/MARLIN_report.md` into standard academic form (Abstract,
+      Related Work, Method, Experimental Setup, Results, Hypotheses,
+      Limitations, Ethical Considerations, Future Work, Conclusion,
+      Reproducibility appendix), two-column, using the CVPR2025 conference
+      LaTeX template from `google-research/paper-orchestra`
+      (`templates/cvpr2025/`, copied unmodified, Apache-2.0, used in its
+      default non-anonymous "final" mode since this isn't an actual CVPR
+      submission) as the formatting scaffold — switched from an initial
+      single-column ICLR2025 template at the user's request for two columns.
+      PaperOrchestra's own multi-agent LLM pipeline
+      (outline/lit-review/section-writing/plotting agents) needs its own
+      Gemini/OpenAI API keys and was not run; every number, table, and
+      figure in the new paper is written directly from this project's own
+      `reports/MARLIN_report.md` and `outputs/`/`configs/` files, spot-checked
+      against `outputs/detector_yolo_v1/metrics.json`, `configs/weights.yaml`,
+      `outputs/ablations_v1/summary.md`, `outputs/anomaly_eval_v1/results.json`,
+      and `outputs/real_detection_ablations_v1/summary.md` before writing —
+      no new experiment, no new number. Related-work citations
+      (`reports/paper/references.bib`) are limited to eight well-established,
+      high-confidence references (xView3-SAR, CFAR SAR detection, YOLO/Ultralytics,
+      the Hungarian algorithm, Isolation Forest, DBSCAN, LOF, Platt scaling) rather
+      than a broader survey, to avoid citing anything not confidently verifiable
+      from memory. Figures are copies of the real, already-generated plots in
+      `docs/assets/`, not regenerated. No LaTeX toolchain was installed on this
+      machine; at the user's explicit request (and explicit one-time approval of
+      the exact install command, after an initial auto-mode block), installed
+      TinyTeX (`~/.TinyTeX`, user-local, no sudo) plus the `collection-latexextra`
+      package set via `tlmgr`, then compiled for real: 3×`pdflatex` + 1×`bibtex`,
+      zero LaTeX errors, zero undefined references/citations, every page
+      visually reviewed (rendered to PNG and read) — real detection/association
+      ablation tables, both full-width figures, the reliability diagram, the
+      references, and the appendix all render correctly in two columns. One
+      cosmetic ~8pt overfull-hbox warning remains in a table rule, not visible
+      in the rendered page. `reports/paper/README.md` documents the build
+      command and this provenance; `.gitignore` now excludes LaTeX build
+      artifacts (`.aux`/`.log`/`.out`/`.bbl`/`.blg`) but keeps `main.pdf`
+      committed.
 
 ## Done
 
